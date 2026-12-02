@@ -586,6 +586,30 @@ class MailInboxViewTests(TestCase):
         self.assertContains(response, held.subject)
         self.assertNotContains(response, self.email.subject)
 
+    def test_inbox_auto_refresh_keeps_the_current_page(self):
+        for index in range(25):
+            ReceivedEmail.objects.create(
+                message_id=f"<page-{index}@example.test>",
+                imap_folder="INBOX",
+                imap_uidvalidity=333,
+                imap_uid=600 + index,
+                subject=f"Page email {index}",
+            )
+
+        inbox_response = self.client.get(reverse("mails:inbox"), {"page": 2})
+
+        self.assertContains(
+            inbox_response,
+            f'hx-get="{reverse("mails:inbox_rows")}?page=2"',
+        )
+
+        refresh_response = self.client.get(
+            reverse("mails:inbox_rows"),
+            {"page": 2},
+        )
+        self.assertContains(refresh_response, self.email.subject)
+        self.assertNotContains(refresh_response, "Page email 24")
+
     def test_inbox_marks_successfully_replied_emails(self):
         replied = ReceivedEmail.objects.create(
             message_id="<replied@example.test>",

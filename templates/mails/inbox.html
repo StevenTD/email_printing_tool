@@ -81,7 +81,7 @@
           </tr>
         </thead>
         <tbody id="inbox-rows"
-               hx-get="{% url 'mails:inbox_rows' %}"
+               hx-get="{% url 'mails:inbox_rows' %}?page={{ page_obj.number }}"
                hx-trigger="every 15s"
                hx-include="#inbox-filter-form"
                hx-swap="innerHTML">
