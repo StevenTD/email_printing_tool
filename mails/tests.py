@@ -663,6 +663,62 @@ class MailInboxViewTests(TestCase):
         self.assertContains(not_replied_filter, self.email.subject)
         self.assertNotContains(not_replied_filter, replied.subject)
 
+    def test_inbox_reply_chips_identify_cc_and_reply_subjects(self):
+        AppConfiguration.objects.create(imap_email="Mailbox@example.test")
+        cc_reply = ReceivedEmail.objects.create(
+            message_id="<cc-reply@example.test>",
+            imap_folder="INBOX",
+            imap_uidvalidity=333,
+            imap_uid=504,
+            to_recipients=["other@example.test"],
+            cc_recipients=["mailbox@EXAMPLE.test"],
+            subject="Re: Quarterly report",
+        )
+        to_reply = ReceivedEmail.objects.create(
+            message_id="<to-reply@example.test>",
+            imap_folder="INBOX",
+            imap_uidvalidity=333,
+            imap_uid=505,
+            to_recipients=["mailbox@example.test"],
+            cc_recipients=["other@example.test"],
+            subject="RE[2]: Quarterly report",
+        )
+        regular = ReceivedEmail.objects.create(
+            message_id="<regular@example.test>",
+            imap_folder="INBOX",
+            imap_uidvalidity=333,
+            imap_uid=506,
+            to_recipients=["mailbox@example.test"],
+            subject="Quarterly report",
+        )
+
+        response = self.client.get(reverse("mails:inbox"))
+        rows = response.content.decode()
+        cc_reply_row = rows.split(
+            f'id="email-row-{cc_reply.pk}"', 1
+        )[1].split("</tr>", 1)[0]
+        to_reply_row = rows.split(
+            f'id="email-row-{to_reply.pk}"', 1
+        )[1].split("</tr>", 1)[0]
+        regular_row = rows.split(
+            f'id="email-row-{regular.pk}"', 1
+        )[1].split("</tr>", 1)[0]
+
+        self.assertIn('class="badge text-bg-info">CC</span>', cc_reply_row)
+        self.assertIn('class="badge text-bg-primary">RE</span>', cc_reply_row)
+        self.assertIn(
+            'class="badge text-bg-secondary">Not replied</span>',
+            cc_reply_row,
+        )
+        self.assertNotIn(">CC</span>", to_reply_row)
+        self.assertIn(">RE</span>", to_reply_row)
+        self.assertNotIn(">CC</span>", regular_row)
+        self.assertNotIn(">RE</span>", regular_row)
+
+        refresh_response = self.client.get(reverse("mails:inbox_rows"))
+        refreshed_rows = refresh_response.content.decode()
+        self.assertIn('class="badge text-bg-info">CC</span>', refreshed_rows)
+
     def test_email_detail_sanitizes_body_html(self):
         response = self.client.get(reverse("mails:detail", args=[self.email.pk]))
 

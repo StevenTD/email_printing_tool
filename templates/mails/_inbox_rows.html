@@ -20,8 +20,10 @@
       {% if email.acknowledged or email.has_reply %}
         <span class="badge text-bg-success">Replied</span>
       {% else %}
-        <span class="badge text-bg-light border text-secondary">Not replied</span>
+        <span class="badge text-bg-secondary">Not replied</span>
       {% endif %}
+      {% if email.is_cc %}<span class="badge text-bg-info">CC</span>{% endif %}
+      {% if email.is_reply %}<span class="badge text-bg-primary">RE</span>{% endif %}
     </td>
     <td class="text-nowrap">{{ email.sender|default:"(unknown sender)" }}</td>
     <td class="min-w-0">

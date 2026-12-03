@@ -1,4 +1,5 @@
 import hashlib
+import re
 import shutil
 import tempfile
 from io import BytesIO
@@ -85,12 +86,42 @@ def _filtered_emails(request):
     return emails.order_by("-date_received", "-id")
 
 
+def _set_reply_indicators(page_obj):
+    mailbox_email = (
+        AppConfiguration.objects.filter(pk=1)
+        .values_list("imap_email", flat=True)
+        .first()
+        or ""
+    ).strip().casefold()
+
+    for email in page_obj:
+        to_recipients = {
+            recipient.strip().casefold()
+            for recipient in email.to_recipients
+            if isinstance(recipient, str) and recipient.strip()
+        }
+        cc_recipients = {
+            recipient.strip().casefold()
+            for recipient in email.cc_recipients
+            if isinstance(recipient, str) and recipient.strip()
+        }
+        email.is_cc = bool(
+            mailbox_email
+            and mailbox_email in cc_recipients
+            and mailbox_email not in to_recipients
+        )
+        email.is_reply = bool(
+            re.match(r"^\s*re(?:\[\d+\])?\s*:", email.subject, re.IGNORECASE)
+        )
+
+
 @login_required
 def inbox(request):
     require_mailprint_operator(request.user)
     page_obj = Paginator(_filtered_emails(request), PAGE_SIZE).get_page(
         request.GET.get("page")
     )
+    _set_reply_indicators(page_obj)
     return render(
         request,
         "mails/inbox.html",
@@ -108,6 +139,7 @@ def inbox_rows(request):
     page_obj = Paginator(_filtered_emails(request), PAGE_SIZE).get_page(
         request.GET.get("page")
     )
+    _set_reply_indicators(page_obj)
     return render(request, "mails/_inbox_rows.html", {"page_obj": page_obj})
 
 
