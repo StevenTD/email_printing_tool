@@ -1194,6 +1194,65 @@ class AcknowledgementTests(TestCase):
         self.assertEqual(second_send.status_code, 302)
         self.assertEqual(Acknowledgement.objects.filter(status="sent").count(), 2)
 
+    def test_compose_view_previews_and_sends_html_template(self):
+        self.template.body_html = "<p>Hello <strong>{sender_name}</strong></p>"
+        self.template.save(update_fields=["body_html"])
+        user = get_user_model().objects.create_user(
+            username="operator",
+            password="test-pass",
+        )
+        operator_group, _ = Group.objects.get_or_create(name=OPERATOR_GROUP_NAME)
+        user.groups.add(operator_group)
+        self.client.force_login(user)
+
+        with patch.object(
+            AppConfiguration,
+            "get_smtp_app_password",
+            return_value="app-password",
+        ), patch("mails.acknowledgements.smtplib.SMTP_SSL") as smtp_ssl:
+            smtp = smtp_ssl.return_value.__enter__.return_value
+            smtp.send_message.return_value = {}
+            preview = self.client.post(
+                reverse("mails:acknowledgement", args=[self.email.pk]),
+                {"template": self.template.pk, "action": "preview"},
+            )
+            self.assertIn(
+                "<strong>Sender Name</strong>",
+                preview.context["preview_html_srcdoc"],
+            )
+            token = preview.context["preview_token"]
+
+            self.template.body_html = "<p>Updated for {sender_name}</p>"
+            self.template.save(update_fields=["body_html"])
+            stale_send = self.client.post(
+                reverse("mails:acknowledgement", args=[self.email.pk]),
+                {
+                    "template": self.template.pk,
+                    "action": "send",
+                    "preview_token": token,
+                },
+            )
+            self.assertEqual(stale_send.status_code, 200)
+            self.assertFalse(Acknowledgement.objects.exists())
+            self.assertIn(
+                "Updated for Sender Name",
+                stale_send.context["preview_html_srcdoc"],
+            )
+
+            send = self.client.post(
+                reverse("mails:acknowledgement", args=[self.email.pk]),
+                {
+                    "template": self.template.pk,
+                    "action": "send",
+                    "preview_token": stale_send.context["preview_token"],
+                },
+            )
+
+        self.assertEqual(send.status_code, 302)
+        acknowledgement = Acknowledgement.objects.get(email=self.email)
+        self.assertIn("Updated for Sender Name", acknowledgement.body_html)
+        self.assertIn("<p>", acknowledgement.body_html)
+
 
 class EdatsAcknowledgementTests(TestCase):
     def setUp(self):

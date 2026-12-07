@@ -193,18 +193,19 @@ def email_detail(request, email_id):
     )
 
 
-def _acknowledgement_preview_token(email, template, body):
+def _acknowledgement_preview_token(email, template, body, body_html):
     return signing.dumps(
         {
             "email_id": email.pk,
             "template_id": template.pk,
             "body_sha256": hashlib.sha256(body.encode("utf-8")).hexdigest(),
+            "html_sha256": hashlib.sha256(body_html.encode("utf-8")).hexdigest(),
         },
         salt=ACKNOWLEDGEMENT_PREVIEW_SALT,
     )
 
 
-def _acknowledgement_preview_matches(token, email, template, body):
+def _acknowledgement_preview_matches(token, email, template, body, body_html):
     try:
         payload = signing.loads(
             token,
@@ -217,6 +218,7 @@ def _acknowledgement_preview_matches(token, email, template, body):
         "email_id": email.pk,
         "template_id": template.pk,
         "body_sha256": hashlib.sha256(body.encode("utf-8")).hexdigest(),
+        "html_sha256": hashlib.sha256(body_html.encode("utf-8")).hexdigest(),
     }
     return payload == expected
 
@@ -228,6 +230,7 @@ def acknowledgement_compose(request, email_id):
     form = AcknowledgementSendForm(request.POST or None)
     previewed = False
     preview_body = ""
+    preview_html_srcdoc = ""
     preview_recipient = ""
     preview_subject = ""
     preview_token = ""
@@ -242,18 +245,26 @@ def acknowledgement_compose(request, email_id):
                 template,
                 configuration,
                 user=request.user,
+                html_body_template=template.body_html,
             )
             preview_subject = str(preview_message["Subject"])
+            preview_html = (
+                preview_message.get_body(preferencelist=("html",)).get_content()
+                if template.body_html
+                else ""
+            )
+            if preview_html:
+                preview_html_srcdoc = build_email_display_document(preview_html, "")
             action = request.POST.get("action")
             if action == "preview":
                 previewed = True
                 preview_token = _acknowledgement_preview_token(
-                    email, template, preview_body
+                    email, template, preview_body, preview_html
                 )
             elif action == "send":
                 preview_token = request.POST.get("preview_token", "")
                 if not _acknowledgement_preview_matches(
-                    preview_token, email, template, preview_body
+                    preview_token, email, template, preview_body, preview_html
                 ):
                     messages.error(
                         request,
@@ -261,7 +272,7 @@ def acknowledgement_compose(request, email_id):
                     )
                     previewed = True
                     preview_token = _acknowledgement_preview_token(
-                        email, template, preview_body
+                        email, template, preview_body, preview_html
                     )
                 else:
                     already_sent = email.acknowledgements.filter(
@@ -276,6 +287,7 @@ def acknowledgement_compose(request, email_id):
                             template,
                             user=request.user,
                             confirm_duplicate=form.cleaned_data["confirm_duplicate"],
+                            html_body_template=template.body_html,
                         )
                         messages.success(
                             request,
@@ -288,7 +300,7 @@ def acknowledgement_compose(request, email_id):
             messages.warning(request, str(exc))
             previewed = True
             preview_token = _acknowledgement_preview_token(
-                email, template, preview_body
+                email, template, preview_body, preview_html
             )
             duplicate_confirmation_required = True
         except AcknowledgementError as exc:
@@ -304,6 +316,7 @@ def acknowledgement_compose(request, email_id):
             "form": form,
             "previewed": previewed,
             "preview_body": preview_body,
+            "preview_html_srcdoc": preview_html_srcdoc,
             "preview_recipient": preview_recipient,
             "preview_subject": preview_subject,
             "preview_token": preview_token,
