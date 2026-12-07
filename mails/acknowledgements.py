@@ -247,6 +247,7 @@ def send_acknowledgement(
                 )
             acknowledgement = Acknowledgement.objects.create(
                 email=locked_email,
+                is_edats=template.is_tracking_template,
                 recipient=recipient,
                 sender=configuration.imap_email,
                 subject=subject,

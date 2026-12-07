@@ -1072,6 +1072,7 @@ class AcknowledgementTests(TestCase):
             )
 
         self.assertEqual(acknowledgement.body, "Handled by Records Unit.")
+        self.assertFalse(acknowledgement.is_edats)
 
     def test_duplicate_acknowledgement_requires_explicit_confirmation(self):
         user = get_user_model().objects.create_user(
@@ -1544,6 +1545,7 @@ class EdatsAcknowledgementTests(TestCase):
         self.assertEqual(sent.status_code, 302)
         acknowledgement = Acknowledgement.objects.get(email=self.email)
         self.assertEqual(acknowledgement.status, Acknowledgement.Status.SENT)
+        self.assertTrue(acknowledgement.is_edats)
         self.assertIn(self.edats_document["tracking_url"], acknowledgement.body_html)
         self.assertIn("Track this document", acknowledgement.body_html)
         sent_message = smtp.send_message.call_args.args[0]

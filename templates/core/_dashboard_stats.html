@@ -1,3 +1,111 @@
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+  <h2 class="h5 mb-0">Email statistics · {{ period_label }}</h2>
+  <div class="btn-group" role="group" aria-label="Statistics period">
+    <a class="btn btn-sm {% if stats_period == 'daily' %}btn-primary{% else %}btn-outline-primary{% endif %}"
+       href="{{ daily_period_url }}"
+       {% if stats_period == "daily" %}aria-current="page"{% endif %}>Daily</a>
+    <a class="btn btn-sm {% if stats_period == 'monthly' %}btn-primary{% else %}btn-outline-primary{% endif %}"
+       href="{{ monthly_period_url }}"
+       {% if stats_period == "monthly" %}aria-current="page"{% endif %}>Monthly</a>
+  </div>
+</div>
+
+<div class="d-flex flex-wrap justify-content-between align-items-end gap-3 mb-3">
+  <form method="get" action="{% url 'core:dashboard' %}" class="d-flex flex-wrap align-items-end gap-2">
+    <input type="hidden" name="period" value="{{ stats_period }}">
+    {% if stats_period == "daily" %}
+      <div>
+        <label class="form-label mb-1" for="dashboard-date">Choose day</label>
+        <input class="form-control" id="dashboard-date" type="date" name="date" value="{{ selected_date_input }}" max="{{ today_input }}">
+      </div>
+    {% else %}
+      <div>
+        <label class="form-label mb-1" for="dashboard-month">Choose month</label>
+        <input class="form-control" id="dashboard-month" type="month" name="month" value="{{ selected_month_input }}" max="{{ current_month_input }}">
+      </div>
+    {% endif %}
+    <button class="btn btn-outline-primary" type="submit">Show</button>
+  </form>
+  <nav class="d-flex gap-2" aria-label="Statistics navigation">
+    <a class="btn btn-outline-secondary" href="{{ previous_period_url }}">
+      Previous {% if stats_period == "daily" %}day{% else %}month{% endif %}
+    </a>
+    {% if next_period_url %}
+      <a class="btn btn-outline-secondary" href="{{ next_period_url }}">
+        Next {% if stats_period == "daily" %}day{% else %}month{% endif %}
+      </a>
+    {% else %}
+      <button class="btn btn-outline-secondary" type="button" disabled>
+        Next {% if stats_period == "daily" %}day{% else %}month{% endif %}
+      </button>
+    {% endif %}
+  </nav>
+</div>
+
+<div class="row g-3">
+  <div class="col-6 col-xl-4">
+    <div class="card h-100 shadow-sm border-info-subtle">
+      <div class="card-body">
+        <div class="text-body-secondary">Emails received</div>
+        <div class="display-6 fw-semibold">{{ received_count }}</div>
+      </div>
+    </div>
+  </div>
+  <div class="col-6 col-xl-4">
+    <div class="card h-100 shadow-sm border-success-subtle">
+      <div class="card-body">
+        <div class="text-body-secondary">Emails acknowledged</div>
+        <div class="display-6 fw-semibold">{{ acknowledged_count }}</div>
+      </div>
+    </div>
+  </div>
+  <div class="col-6 col-xl-4">
+    <div class="card h-100 shadow-sm border-primary-subtle">
+      <div class="card-body">
+        <div class="text-body-secondary">EDATS acknowledgements sent</div>
+        <div class="display-6 fw-semibold">{{ edats_acknowledged_count }}</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<section class="card shadow-sm mt-3" aria-labelledby="dashboard-chart-title">
+  <div class="card-header bg-white">
+    <h3 class="h6 mb-0" id="dashboard-chart-title">{{ chart_title }}</h3>
+  </div>
+  <div class="card-body">
+    {% if chart_has_data %}
+      <div class="d-flex flex-wrap gap-3 small mb-2" aria-label="Chart legend">
+        <span><span class="badge" style="background:#0d6efd">&nbsp;</span> Received</span>
+        <span><span class="badge" style="background:#198754">&nbsp;</span> Acknowledged</span>
+        <span><span class="badge" style="background:#6f42c1">&nbsp;</span> EDATS sent</span>
+      </div>
+      <div class="dashboard-chart-scroll" role="img" aria-label="{{ chart_title }}. Bars show received, acknowledged, and EDATS acknowledgements sent. Hover over bars for counts.">
+        <div class="dashboard-bar-chart">
+          {% for point in chart_data %}
+            <div class="dashboard-bar-group">
+              <div class="dashboard-bar-track">
+                <span class="dashboard-bar dashboard-bar-received"
+                      style="height:{{ point.received_count_height }}%"
+                      title="{{ point.label }} received: {{ point.received_count }}"></span>
+                <span class="dashboard-bar dashboard-bar-acknowledged"
+                      style="height:{{ point.acknowledged_count_height }}%"
+                      title="{{ point.label }} acknowledged: {{ point.acknowledged_count }}"></span>
+                <span class="dashboard-bar dashboard-bar-edats"
+                      style="height:{{ point.edats_acknowledged_count_height }}%"
+                      title="{{ point.label }} EDATS sent: {{ point.edats_acknowledged_count }}"></span>
+              </div>
+              <span class="dashboard-bar-label small text-body-secondary">{{ point.label }}</span>
+            </div>
+          {% endfor %}
+        </div>
+      </div>
+    {% else %}
+      <p class="text-body-secondary mb-0">No email activity during this period.</p>
+    {% endif %}
+  </div>
+</section>
+
 <div class="row g-3">
   <div class="col-6 col-xl-3">
     <div class="card h-100 shadow-sm border-primary-subtle">
