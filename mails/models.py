@@ -102,7 +102,7 @@ class Acknowledgement(models.Model):
         default=Source.MAILPRINT,
     )
     is_edats = models.BooleanField(default=False, db_index=True)
-    recipient = models.CharField(max_length=998)
+    recipient = models.TextField()
     sender = models.CharField(max_length=998, blank=True)
     subject = models.CharField(max_length=998, blank=True)
     body = models.TextField()

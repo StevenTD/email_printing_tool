@@ -133,6 +133,10 @@ message's `References` chain. Replies sent outside MailPrint are also detected
 from Gmail's Sent folder and displayed in the email's **Replies** history and
 the inbox's separate **Reply** indicator. The first send is available to any
 signed-in operator; a repeat send requires an explicit confirmation.
+Acknowledgements default to replying only to the sender. Operators can select
+**Reply All** to include the original To and Cc recipients; Bcc recipients are
+never included. The initial checkbox state is configurable with **Reply All by
+default** in the Django admin's Application configuration.
 
 MailPrint Admin users manage templates at `http://127.0.0.1:8000/templates/`. Template
 bodies support `{sender_name}`, `{subject}`, `{date}`, and `{office_name}`.

@@ -107,6 +107,11 @@
       {% for error in form.template.errors %}<div class="text-danger small">{{ error }}</div>{% endfor %}
       <div class="form-text">Manage the message and HTML design on the Templates page.</div>
     </div>
+    <div class="form-check mb-3">
+      {{ form.reply_all }}
+      <label class="form-check-label" for="{{ form.reply_all.id_for_label }}">{{ form.reply_all.label }}</label>
+      <div class="form-text">{{ form.reply_all.help_text }}</div>
+    </div>
 
     {% if edats_document %}
       <section class="alert {% if edats_subject_matches %}alert-success{% else %}alert-warning{% endif %}" aria-labelledby="edats-result-heading">
@@ -131,6 +136,7 @@
         <h2 class="h5" id="preview-heading">Message preview</h2>
         <dl class="row small">
           <dt class="col-sm-2">To</dt><dd class="col-sm-10 text-break">{{ preview_recipient }}</dd>
+          {% if preview_cc %}<dt class="col-sm-2">Cc</dt><dd class="col-sm-10 text-break">{{ preview_cc }}</dd>{% endif %}
           <dt class="col-sm-2">Subject</dt><dd class="col-sm-10 text-break">{{ preview_subject }}</dd>
         </dl>
         <iframe class="edats-preview-frame" title="EDATS acknowledgement preview" sandbox="" srcdoc="{{ preview_html_srcdoc }}"></iframe>

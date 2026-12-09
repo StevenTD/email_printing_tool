@@ -37,6 +37,11 @@
       {% for error in form.template.errors %}<div class="text-danger small">{{ error }}</div>{% endfor %}
       <div class="form-text">The reply will be sent in the original Gmail conversation.</div>
     </div>
+    <div class="form-check mb-3">
+      {{ form.reply_all }}
+      <label class="form-check-label" for="{{ form.reply_all.id_for_label }}">{{ form.reply_all.label }}</label>
+      <div class="form-text">{{ form.reply_all.help_text }}</div>
+    </div>
 
     {% if email.acknowledgements.all %}
       <div class="alert alert-warning">
@@ -49,6 +54,7 @@
         <h2 class="h5" id="preview-heading">Message preview</h2>
         <dl class="row small">
           <dt class="col-sm-2">To</dt><dd class="col-sm-10 text-break">{{ preview_recipient }}</dd>
+          {% if preview_cc %}<dt class="col-sm-2">Cc</dt><dd class="col-sm-10 text-break">{{ preview_cc }}</dd>{% endif %}
           <dt class="col-sm-2">Subject</dt><dd class="col-sm-10 text-break">{{ preview_subject }}</dd>
         </dl>
         {% if preview_html_srcdoc %}

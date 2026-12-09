@@ -8,6 +8,13 @@ class AcknowledgementSendForm(forms.Form):
         queryset=AcknowledgementTemplate.objects.none(),
         label="Acknowledgement template",
     )
+    reply_all = forms.BooleanField(
+        required=False,
+        label="Reply All",
+        help_text=(
+            "Include the original To and Cc recipients. Bcc recipients are never included."
+        ),
+    )
     confirm_duplicate = forms.BooleanField(
         required=False,
         label="I confirm sending another acknowledgement",
@@ -25,6 +32,7 @@ class AcknowledgementSendForm(forms.Form):
             if default_template:
                 self.initial["template"] = default_template
         self.fields["template"].widget.attrs["class"] = "form-select"
+        self.fields["reply_all"].widget.attrs["class"] = "form-check-input"
         self.fields["confirm_duplicate"].widget.attrs["class"] = "form-check-input"
 
 

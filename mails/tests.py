@@ -1050,6 +1050,37 @@ class AcknowledgementTests(TestCase):
         )
         self.assertIn("Hello Sender Name, received Quarterly report for Main Office.", body)
 
+    def test_reply_all_includes_original_to_and_cc_but_not_mailbox_or_bcc(self):
+        self.email.to_recipients = [
+            "colleague@example.test",
+            "mailbox@example.test",
+            "SENDER@example.test",
+        ]
+        self.email.cc_recipients = [
+            "cc@example.test",
+            "COLLEAGUE@example.test",
+            "mailbox@example.test",
+        ]
+        self.email.bcc_recipients = ["hidden@example.test"]
+
+        message, recipients, _ = build_reply_message(
+            self.email,
+            self.template,
+            self.configuration,
+            reply_all=True,
+        )
+
+        self.assertEqual(
+            str(message["To"]),
+            "sender@example.test, colleague@example.test",
+        )
+        self.assertEqual(str(message["Cc"]), "cc@example.test")
+        self.assertIsNone(message.get("Bcc"))
+        self.assertEqual(
+            recipients,
+            "sender@example.test, colleague@example.test, cc@example.test",
+        )
+
     def test_user_department_is_available_to_acknowledgement_templates(self):
         user = get_user_model().objects.create_user(
             username="operator",
@@ -1194,6 +1225,97 @@ class AcknowledgementTests(TestCase):
 
         self.assertEqual(second_send.status_code, 302)
         self.assertEqual(Acknowledgement.objects.filter(status="sent").count(), 2)
+
+    def test_compose_view_defaults_reply_all_from_configuration_and_binds_preview(self):
+        user = get_user_model().objects.create_user(
+            username="reply-all-operator",
+            password="test-pass",
+        )
+        operator_group, _ = Group.objects.get_or_create(name=OPERATOR_GROUP_NAME)
+        user.groups.add(operator_group)
+        self.client.force_login(user)
+        url = reverse("mails:acknowledgement", args=[self.email.pk])
+
+        default_form = self.client.get(url)
+        self.assertFalse(default_form.context["form"]["reply_all"].value())
+        self.configuration.reply_all_default = True
+        self.configuration.save(update_fields=["reply_all_default"])
+        configured_form = self.client.get(url)
+        self.assertTrue(configured_form.context["form"]["reply_all"].value())
+
+        self.email.to_recipients = [
+            "colleague@example.test",
+            "mailbox@example.test",
+        ]
+        self.email.cc_recipients = ["cc@example.test"]
+        self.email.bcc_recipients = ["hidden@example.test"]
+        self.email.save(
+            update_fields=["to_recipients", "cc_recipients", "bcc_recipients"]
+        )
+
+        with patch.object(
+            AppConfiguration,
+            "get_smtp_app_password",
+            return_value="app-password",
+        ), patch("mails.acknowledgements.smtplib.SMTP_SSL") as smtp_ssl:
+            smtp = smtp_ssl.return_value.__enter__.return_value
+            smtp.send_message.return_value = {}
+            preview = self.client.post(
+                url,
+                {
+                    "template": self.template.pk,
+                    "reply_all": "on",
+                    "action": "preview",
+                },
+            )
+            self.assertEqual(
+                preview.context["preview_recipient"],
+                "sender@example.test, colleague@example.test",
+            )
+            self.assertEqual(preview.context["preview_cc"], "cc@example.test")
+
+            changed_recipients = self.client.post(
+                url,
+                {
+                    "template": self.template.pk,
+                    "action": "send",
+                    "preview_token": preview.context["preview_token"],
+                },
+            )
+            self.assertTrue(changed_recipients.context["previewed"])
+            self.assertFalse(Acknowledgement.objects.exists())
+
+            fresh_preview = self.client.post(
+                url,
+                {
+                    "template": self.template.pk,
+                    "reply_all": "on",
+                    "action": "preview",
+                },
+            )
+            sent = self.client.post(
+                url,
+                {
+                    "template": self.template.pk,
+                    "reply_all": "on",
+                    "action": "send",
+                    "preview_token": fresh_preview.context["preview_token"],
+                },
+            )
+
+        self.assertEqual(sent.status_code, 302)
+        acknowledgement = Acknowledgement.objects.get(email=self.email)
+        self.assertEqual(
+            acknowledgement.recipient,
+            "sender@example.test, colleague@example.test, cc@example.test",
+        )
+        sent_message = smtp.send_message.call_args.args[0]
+        self.assertEqual(
+            str(sent_message["To"]),
+            "sender@example.test, colleague@example.test",
+        )
+        self.assertEqual(str(sent_message["Cc"]), "cc@example.test")
+        self.assertIsNone(sent_message.get("Bcc"))
 
     def test_compose_view_previews_and_sends_html_template(self):
         self.template.body_html = "<p>Hello <strong>{sender_name}</strong></p>"
@@ -1508,10 +1630,20 @@ class EdatsAcknowledgementTests(TestCase):
     @patch("mails.views.fetch_edats_document")
     def test_tracking_preview_sends_html_reply_after_subject_verification(self, lookup):
         lookup.return_value = self.edats_document
+        self.email.to_recipients = [
+            "colleague@example.test",
+            "mailbox@example.test",
+        ]
+        self.email.cc_recipients = ["cc@example.test"]
+        self.email.bcc_recipients = ["hidden@example.test"]
+        self.email.save(
+            update_fields=["to_recipients", "cc_recipients", "bcc_recipients"]
+        )
         url = reverse("mails:edats_acknowledgement", args=[self.email.pk])
         post_data = {
             "tracking_number": self.edats_document["tracking_number"],
             "template": self.template.pk,
+            "reply_all": "on",
         }
 
         preview = self.client.post(
@@ -1553,3 +1685,9 @@ class EdatsAcknowledgementTests(TestCase):
             sent_message.get_body(preferencelist=("html",)).get_content(),
             acknowledgement.body_html,
         )
+        self.assertEqual(
+            str(sent_message["To"]),
+            "sender@example.test, colleague@example.test",
+        )
+        self.assertEqual(str(sent_message["Cc"]), "cc@example.test")
+        self.assertIsNone(sent_message.get("Bcc"))

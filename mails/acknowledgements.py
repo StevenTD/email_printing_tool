@@ -5,7 +5,7 @@ import ssl
 from email import message_from_bytes
 from email.message import EmailMessage as MimeEmailMessage
 from email.policy import default
-from email.utils import formataddr, formatdate, make_msgid, parseaddr
+from email.utils import formataddr, formatdate, getaddresses, make_msgid, parseaddr
 from string import Formatter
 
 from django.core.exceptions import ImproperlyConfigured
@@ -142,10 +142,32 @@ def build_reply_message(
     user=None,
     extra_variables=None,
     html_body_template="",
+    reply_all=False,
 ):
     _, recipient = parseaddr(email.sender)
     if not recipient or "\r" in recipient or "\n" in recipient:
         raise AcknowledgementError("The sender address is missing or invalid.")
+    to_addresses = [recipient]
+    cc_addresses = []
+    if reply_all:
+        mailbox_address = parseaddr(configuration.imap_email)[1].casefold()
+        to_keys = {recipient.casefold()}
+        cc_keys = set()
+        for address in _parse_original_recipients(email.to_recipients):
+            address_key = address.casefold()
+            if address_key != mailbox_address and address_key not in to_keys:
+                to_addresses.append(address)
+                to_keys.add(address_key)
+        for address in _parse_original_recipients(email.cc_recipients):
+            address_key = address.casefold()
+            if (
+                address_key != mailbox_address
+                and address_key not in to_keys
+                and address_key not in cc_keys
+            ):
+                cc_addresses.append(address)
+                cc_keys.add(address_key)
+    recipient = ", ".join(to_addresses + cc_addresses)
     parent_message_id = (email.message_id or "").strip()
     if not MESSAGE_ID_PATTERN.fullmatch(parent_message_id):
         raise AcknowledgementError("The incoming email has no valid Message-ID to reply to.")
@@ -166,7 +188,9 @@ def build_reply_message(
         (configuration.office_name, configuration.imap_email),
         charset="utf-8",
     )
-    message["To"] = recipient
+    message["To"] = ", ".join(to_addresses)
+    if cc_addresses:
+        message["Cc"] = ", ".join(cc_addresses)
     message["Subject"] = reply_subject
     message["Date"] = formatdate(localtime=True)
     message["Message-ID"] = make_msgid(domain="mailprint.local")
@@ -180,6 +204,15 @@ def build_reply_message(
             charset="utf-8",
         )
     return message, recipient, body
+
+
+def _parse_original_recipients(recipients):
+    if not isinstance(recipients, (list, tuple)):
+        return []
+    headers = [value for value in recipients if isinstance(value, str)]
+    if any("\r" in value or "\n" in value for value in headers):
+        raise AcknowledgementError("An original recipient address is invalid.")
+    return [address for _, address in getaddresses(headers) if address]
 
 
 def _thread_references(email, parent_message_id):
@@ -211,6 +244,7 @@ def send_acknowledgement(
     confirm_duplicate=False,
     extra_variables=None,
     html_body_template="",
+    reply_all=False,
 ):
     if not template.enabled:
         raise AcknowledgementError("This acknowledgement template is disabled.")
@@ -222,6 +256,7 @@ def send_acknowledgement(
         user=user,
         extra_variables=extra_variables,
         html_body_template=html_body_template,
+        reply_all=reply_all,
     )
     subject = str(message["Subject"])
     try:

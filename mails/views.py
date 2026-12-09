@@ -193,19 +193,44 @@ def email_detail(request, email_id):
     )
 
 
-def _acknowledgement_preview_token(email, template, body, body_html):
+def _recipient_headers_sha256(message):
+    headers = "\n".join(
+        str(message.get(header, ""))
+        for header in ("To", "Cc")
+    )
+    return hashlib.sha256(headers.encode("utf-8")).hexdigest()
+
+
+def _acknowledgement_preview_token(
+    email,
+    template,
+    body,
+    body_html,
+    reply_all,
+    message,
+):
     return signing.dumps(
         {
             "email_id": email.pk,
             "template_id": template.pk,
             "body_sha256": hashlib.sha256(body.encode("utf-8")).hexdigest(),
             "html_sha256": hashlib.sha256(body_html.encode("utf-8")).hexdigest(),
+            "reply_all": reply_all,
+            "recipients_sha256": _recipient_headers_sha256(message),
         },
         salt=ACKNOWLEDGEMENT_PREVIEW_SALT,
     )
 
 
-def _acknowledgement_preview_matches(token, email, template, body, body_html):
+def _acknowledgement_preview_matches(
+    token,
+    email,
+    template,
+    body,
+    body_html,
+    reply_all,
+    message,
+):
     try:
         payload = signing.loads(
             token,
@@ -219,6 +244,8 @@ def _acknowledgement_preview_matches(token, email, template, body, body_html):
         "template_id": template.pk,
         "body_sha256": hashlib.sha256(body.encode("utf-8")).hexdigest(),
         "html_sha256": hashlib.sha256(body_html.encode("utf-8")).hexdigest(),
+        "reply_all": reply_all,
+        "recipients_sha256": _recipient_headers_sha256(message),
     }
     return payload == expected
 
@@ -227,26 +254,34 @@ def _acknowledgement_preview_matches(token, email, template, body, body_html):
 def acknowledgement_compose(request, email_id):
     require_mailprint_operator(request.user)
     email = get_object_or_404(ReceivedEmail, pk=email_id)
-    form = AcknowledgementSendForm(request.POST or None)
+    configuration, _ = AppConfiguration.objects.get_or_create(key=1)
+    form = AcknowledgementSendForm(
+        request.POST or None,
+        initial={"reply_all": configuration.reply_all_default},
+    )
     previewed = False
     preview_body = ""
     preview_html_srcdoc = ""
     preview_recipient = ""
+    preview_cc = ""
     preview_subject = ""
     preview_token = ""
     duplicate_confirmation_required = False
 
     if request.method == "POST" and form.is_valid():
         template = form.cleaned_data["template"]
+        reply_all = form.cleaned_data["reply_all"]
         try:
-            configuration, _ = AppConfiguration.objects.get_or_create(key=1)
-            preview_message, preview_recipient, preview_body = build_reply_message(
+            preview_message, _, preview_body = build_reply_message(
                 email,
                 template,
                 configuration,
                 user=request.user,
                 html_body_template=template.body_html,
+                reply_all=reply_all,
             )
+            preview_recipient = str(preview_message["To"])
+            preview_cc = str(preview_message.get("Cc", ""))
             preview_subject = str(preview_message["Subject"])
             preview_html = (
                 preview_message.get_body(preferencelist=("html",)).get_content()
@@ -259,12 +294,23 @@ def acknowledgement_compose(request, email_id):
             if action == "preview":
                 previewed = True
                 preview_token = _acknowledgement_preview_token(
-                    email, template, preview_body, preview_html
+                    email,
+                    template,
+                    preview_body,
+                    preview_html,
+                    reply_all,
+                    preview_message,
                 )
             elif action == "send":
                 preview_token = request.POST.get("preview_token", "")
                 if not _acknowledgement_preview_matches(
-                    preview_token, email, template, preview_body, preview_html
+                    preview_token,
+                    email,
+                    template,
+                    preview_body,
+                    preview_html,
+                    reply_all,
+                    preview_message,
                 ):
                     messages.error(
                         request,
@@ -272,7 +318,12 @@ def acknowledgement_compose(request, email_id):
                     )
                     previewed = True
                     preview_token = _acknowledgement_preview_token(
-                        email, template, preview_body, preview_html
+                        email,
+                        template,
+                        preview_body,
+                        preview_html,
+                        reply_all,
+                        preview_message,
                     )
                 else:
                     already_sent = email.acknowledgements.filter(
@@ -288,6 +339,7 @@ def acknowledgement_compose(request, email_id):
                             user=request.user,
                             confirm_duplicate=form.cleaned_data["confirm_duplicate"],
                             html_body_template=template.body_html,
+                            reply_all=reply_all,
                         )
                         messages.success(
                             request,
@@ -300,7 +352,12 @@ def acknowledgement_compose(request, email_id):
             messages.warning(request, str(exc))
             previewed = True
             preview_token = _acknowledgement_preview_token(
-                email, template, preview_body, preview_html
+                email,
+                template,
+                preview_body,
+                preview_html,
+                reply_all,
+                preview_message,
             )
             duplicate_confirmation_required = True
         except AcknowledgementError as exc:
@@ -318,6 +375,7 @@ def acknowledgement_compose(request, email_id):
             "preview_body": preview_body,
             "preview_html_srcdoc": preview_html_srcdoc,
             "preview_recipient": preview_recipient,
+            "preview_cc": preview_cc,
             "preview_subject": preview_subject,
             "preview_token": preview_token,
             "duplicate_confirmation_required": duplicate_confirmation_required,
@@ -325,7 +383,15 @@ def acknowledgement_compose(request, email_id):
     )
 
 
-def _edats_preview_token(email, template, tracking_number, body, body_html):
+def _edats_preview_token(
+    email,
+    template,
+    tracking_number,
+    body,
+    body_html,
+    reply_all,
+    message,
+):
     return signing.dumps(
         {
             "email_id": email.pk,
@@ -333,12 +399,23 @@ def _edats_preview_token(email, template, tracking_number, body, body_html):
             "tracking_number": tracking_number,
             "body_sha256": hashlib.sha256(body.encode("utf-8")).hexdigest(),
             "html_sha256": hashlib.sha256(body_html.encode("utf-8")).hexdigest(),
+            "reply_all": reply_all,
+            "recipients_sha256": _recipient_headers_sha256(message),
         },
         salt=EDATS_ACKNOWLEDGEMENT_PREVIEW_SALT,
     )
 
 
-def _edats_preview_matches(token, email, template, tracking_number, body, body_html):
+def _edats_preview_matches(
+    token,
+    email,
+    template,
+    tracking_number,
+    body,
+    body_html,
+    reply_all,
+    message,
+):
     try:
         payload = signing.loads(
             token,
@@ -353,6 +430,8 @@ def _edats_preview_matches(token, email, template, tracking_number, body, body_h
         "tracking_number": tracking_number,
         "body_sha256": hashlib.sha256(body.encode("utf-8")).hexdigest(),
         "html_sha256": hashlib.sha256(body_html.encode("utf-8")).hexdigest(),
+        "reply_all": reply_all,
+        "recipients_sha256": _recipient_headers_sha256(message),
     }
     return payload == expected
 
@@ -368,6 +447,7 @@ def _edats_search_page_url(search_query, page, tracking_number=""):
 def edats_acknowledgement_compose(request, email_id):
     require_mailprint_operator(request.user)
     email = get_object_or_404(ReceivedEmail, pk=email_id)
+    configuration, _ = AppConfiguration.objects.get_or_create(key=1)
     if request.method == "POST":
         search_query = request.POST.get("edats_search", "").strip()
         search_page_value = request.POST.get("edats_search_page", "1")
@@ -379,6 +459,7 @@ def edats_acknowledgement_compose(request, email_id):
     form = EdatsAcknowledgementSendForm(
         request.POST or None,
         initial={
+            "reply_all": configuration.reply_all_default,
             "tracking_number": (
                 selected_tracking_number or email.edats_tracking_number
             )
@@ -388,6 +469,7 @@ def edats_acknowledgement_compose(request, email_id):
     preview_body = ""
     preview_html_srcdoc = ""
     preview_recipient = ""
+    preview_cc = ""
     preview_subject = ""
     preview_token = ""
     edats_document = None
@@ -440,6 +522,7 @@ def edats_acknowledgement_compose(request, email_id):
 
     if request.method == "POST" and form.is_valid():
         template = form.cleaned_data["template"]
+        reply_all = form.cleaned_data["reply_all"]
         tracking_number = form.cleaned_data["tracking_number"].strip()
         action = request.POST.get("action")
         if action not in ("verify", "preview", "send"):
@@ -495,15 +578,17 @@ def edats_acknowledgement_compose(request, email_id):
                         "tracking_url": edats_document["tracking_url"],
                         "edats_sender": edats_document["sender"],
                     }
-                    configuration, _ = AppConfiguration.objects.get_or_create(key=1)
-                    preview_message, preview_recipient, preview_body = build_reply_message(
+                    preview_message, _, preview_body = build_reply_message(
                         email,
                         template,
                         configuration,
                         user=request.user,
                         extra_variables=extra_variables,
                         html_body_template=template.body_html,
+                        reply_all=reply_all,
                     )
+                    preview_recipient = str(preview_message["To"])
+                    preview_cc = str(preview_message.get("Cc", ""))
                     preview_subject = str(preview_message["Subject"])
                     preview_html = preview_message.get_body(
                         preferencelist=("html",)
@@ -520,6 +605,8 @@ def edats_acknowledgement_compose(request, email_id):
                             tracking_number,
                             preview_body,
                             preview_html,
+                            reply_all,
+                            preview_message,
                         )
                     else:
                         preview_token = request.POST.get("preview_token", "")
@@ -530,6 +617,8 @@ def edats_acknowledgement_compose(request, email_id):
                             tracking_number,
                             preview_body,
                             preview_html,
+                            reply_all,
+                            preview_message,
                         ):
                             messages.error(
                                 request,
@@ -542,6 +631,8 @@ def edats_acknowledgement_compose(request, email_id):
                                 tracking_number,
                                 preview_body,
                                 preview_html,
+                                reply_all,
+                                preview_message,
                             )
                         else:
                             already_sent = email.acknowledgements.filter(
@@ -563,6 +654,7 @@ def edats_acknowledgement_compose(request, email_id):
                                     ],
                                     extra_variables=extra_variables,
                                     html_body_template=template.body_html,
+                                    reply_all=reply_all,
                                 )
                                 messages.success(
                                     request,
@@ -588,6 +680,7 @@ def edats_acknowledgement_compose(request, email_id):
             "preview_body": preview_body,
             "preview_html_srcdoc": preview_html_srcdoc,
             "preview_recipient": preview_recipient,
+            "preview_cc": preview_cc,
             "preview_subject": preview_subject,
             "preview_token": preview_token,
             "edats_document": edats_document,

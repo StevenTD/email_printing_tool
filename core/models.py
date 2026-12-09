@@ -41,6 +41,11 @@ class AppConfiguration(models.Model):
     )
     dry_run_enabled = models.BooleanField(default=False)
     auto_acknowledge_after_print = models.BooleanField(default=False)
+    reply_all_default = models.BooleanField(
+        default=False,
+        verbose_name="Reply All by default",
+        help_text="Preselect Reply All on manual acknowledgement forms.",
+    )
     office_name = models.CharField(max_length=150, blank=True)
     sumatra_pdf_path = models.CharField(max_length=500, blank=True)
     imap_email = models.EmailField(blank=True)
