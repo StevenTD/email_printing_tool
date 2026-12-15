@@ -559,6 +559,88 @@ class PrintPipelineTests(TestCase):
 
 
 class EmailHtmlConversionTests(TestCase):
+    def test_print_header_marks_forwarded_subject_prefixes(self):
+        for index, subject in enumerate(
+            (
+                "Fwd: Quarterly report",
+                "FW[2]: Quarterly report",
+                "Forward: Quarterly report",
+            ),
+            start=1,
+        ):
+            with self.subTest(subject=subject):
+                html = build_email_html(
+                    ReceivedEmail(imap_uid=index, subject=subject),
+                )
+                self.assertIn(
+                    '<span class="message-indicator message-indicator-forward" '
+                    'title="Forwarded message">FWD</span>',
+                    html,
+                )
+                self.assertIn("#fff3cd", html)
+
+    def test_print_header_distinguishes_direct_recipients_from_cc_and_replies(self):
+        AppConfiguration.objects.create(imap_email="Mailbox@example.test")
+        cc_reply = ReceivedEmail.objects.create(
+            message_id="<cc-reply-print@example.test>",
+            imap_folder="INBOX",
+            imap_uidvalidity=987,
+            imap_uid=907,
+            to_recipients=["other@example.test"],
+            cc_recipients=["mailbox@EXAMPLE.test"],
+            subject="RE[2]: Quarterly report",
+        )
+        to_reply = ReceivedEmail.objects.create(
+            message_id="<to-reply-print@example.test>",
+            imap_folder="INBOX",
+            imap_uidvalidity=987,
+            imap_uid=908,
+            to_recipients=["mailbox@example.test"],
+            subject="Re: Quarterly report",
+        )
+        regular = ReceivedEmail.objects.create(
+            message_id="<regular-print@example.test>",
+            imap_folder="INBOX",
+            imap_uidvalidity=987,
+            imap_uid=909,
+            to_recipients=["other@example.test"],
+            subject="Quarterly report",
+        )
+
+        cc_reply_html = build_email_html(cc_reply)
+        to_reply_html = build_email_html(to_reply)
+        regular_html = build_email_html(regular)
+
+        self.assertIn(
+            'class="message-indicator message-indicator-cc" title="Carbon copy">CC',
+            cc_reply_html,
+        )
+        self.assertIn(
+            '<div class="document-header-top">\n'
+            '    <div class="brand">MAILPRINT <span>EMAIL RECORD</span></div>\n'
+            '    <div class="message-indicators"',
+            cc_reply_html,
+        )
+        self.assertIn("#d1e7dd", cc_reply_html)
+        self.assertIn(
+            'class="message-indicator message-indicator-reply" title="Reply">RE',
+            cc_reply_html,
+        )
+        self.assertNotIn(
+            '<span class="message-indicator message-indicator-cc"',
+            to_reply_html,
+        )
+        self.assertIn(
+            '<span class="message-indicator message-indicator-direct" '
+            'title="Direct recipient (To)">DIRECT</span>',
+            to_reply_html,
+        )
+        self.assertIn(
+            '<span class="message-indicator message-indicator-reply" title="Reply">RE',
+            to_reply_html,
+        )
+        self.assertNotIn('<div class="message-indicators"', regular_html)
+
     def test_print_layout_includes_email_metadata_and_tool_footer(self):
         email = ReceivedEmail.objects.create(
             message_id="<print-layout@example.test>",
@@ -596,7 +678,7 @@ class EmailHtmlConversionTests(TestCase):
         self.assertIn("Print copy generated:", html)
         self.assertIn("Report body", html)
         self.assertIn(
-            "@page { size: A4; margin: 10mm 12mm 16mm 12mm; }",
+            "@page { size: 8.5in 13in; margin: 10mm 12mm 16mm 12mm; }",
             html,
         )
         self.assertIn("font-size: 10pt; color: #17212b;", html)
@@ -692,6 +774,8 @@ class EmailHtmlConversionTests(TestCase):
             page.pdf.call_args.kwargs["footer_template"],
             "resolved footer",
         )
+        self.assertEqual(page.pdf.call_args.kwargs["width"], "8.5in")
+        self.assertEqual(page.pdf.call_args.kwargs["height"], "13in")
 
     def test_replies_are_included_only_when_requested_and_are_sanitized(self):
         email = ReceivedEmail.objects.create(

@@ -1,3 +1,4 @@
+import re
 import shutil
 import subprocess
 from html import escape
@@ -6,7 +7,7 @@ from pathlib import Path
 from decouple import config
 from django.utils import timezone
 
-from core.models import get_user_department
+from core.models import AppConfiguration, get_user_department
 from mails.models import Acknowledgement
 from mails.rendering import build_email_display_content, sanitize_email_display_html
 from PIL import Image, UnidentifiedImageError
@@ -16,6 +17,8 @@ from playwright.sync_api import sync_playwright
 
 OFFICE_EXTENSIONS = {".doc", ".docx", ".xls", ".xlsx", ".odt", ".ods", ".rtf"}
 IMAGE_EXTENSIONS = {".bmp", ".gif", ".jpeg", ".jpg", ".png", ".tif", ".tiff", ".webp"}
+PDF_PAGE_WIDTH = "8.5in"
+PDF_PAGE_HEIGHT = "13in"
 PDF_PAGE_MARGINS = {
     "top": "10mm",
     "right": "12mm",
@@ -91,6 +94,7 @@ def build_email_html(email, *, include_replies=False):
         PDF_PAGE_MARGINS[side] for side in ("top", "right", "bottom", "left")
     )
     generated_at = timezone.localtime().strftime("%b %d, %Y %I:%M:%S %p %Z")
+    indicators_html = _email_print_indicators(email)
 
     return f"""<!doctype html>
 <html lang="en">
@@ -99,10 +103,17 @@ def build_email_html(email, *, include_replies=False):
 <meta http-equiv="Content-Security-Policy"
  content="default-src 'none'; img-src data:; style-src 'unsafe-inline';">
 <style>
-@page {{ size: A4; margin: {page_margin_css}; }}
+@page {{ size: {PDF_PAGE_WIDTH} {PDF_PAGE_HEIGHT}; margin: {page_margin_css}; }}
 * {{ box-sizing: border-box; }}
 body {{ margin: 0; font-family: Arial, sans-serif; font-size: 10pt; color: #17212b; }}
 .brand {{ color: #173b63; font-size: 9pt; font-weight: 700; letter-spacing: 1px; }}
+.document-header-top {{ display: flex; align-items: center; justify-content: space-between; gap: 8px; }}
+.message-indicators {{ display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 5px; }}
+.message-indicator {{ border-radius: 3px; font-size: 8pt; font-weight: 700; padding: 2px 6px; }}
+.message-indicator-direct {{ background: #173b63; border: 1px solid #173b63; color: #fff; }}
+.message-indicator-cc {{ background: #d1e7dd; border: 1px solid #a3cfbb; color: #0f5132; }}
+.message-indicator-reply {{ background: #cfe2ff; border: 1px solid #9ec5fe; color: #084298; }}
+.message-indicator-forward {{ background: #fff3cd; border: 1px solid #ffecb5; color: #664d03; }}
 .document-header {{ border-top: 3px solid #173b63; border-bottom: 1px solid #cbd5df; padding: 6px 0 8px; }}
 h1 {{ margin: 5px 0 8px; font-size: 18pt; line-height: 1.2; overflow-wrap: anywhere; }}
 .metadata {{ display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 12px; margin: 0; }}
@@ -133,7 +144,10 @@ h2 {{ color: #173b63; font-size: 10pt; margin: 0 0 6px; text-transform: uppercas
 </head>
 <body>
 <header class="document-header">
-  <div class="brand">MAILPRINT <span>EMAIL RECORD</span></div>
+  <div class="document-header-top">
+    <div class="brand">MAILPRINT <span>EMAIL RECORD</span></div>
+    {indicators_html}
+  </div>
   <h1>{escape(email.subject or "(No subject)")}</h1>
   <dl class="metadata">{metadata_html}</dl>
   <div class="generated">Print copy generated: {escape(generated_at)}</div>
@@ -145,6 +159,65 @@ h2 {{ color: #173b63; font-size: 10pt; margin: 0 0 6px; text-transform: uppercas
 </main>
 </body>
 </html>"""
+
+
+def _email_print_indicators(email):
+    mailbox_email = (
+        AppConfiguration.objects.filter(pk=1)
+        .values_list("imap_email", flat=True)
+        .first()
+        or ""
+    ).strip().casefold()
+    to_recipients = {
+        recipient.strip().casefold()
+        for recipient in getattr(email, "to_recipients", [])
+        if isinstance(recipient, str) and recipient.strip()
+    }
+    cc_recipients = {
+        recipient.strip().casefold()
+        for recipient in getattr(email, "cc_recipients", [])
+        if isinstance(recipient, str) and recipient.strip()
+    }
+
+    indicators = []
+    if mailbox_email and mailbox_email in to_recipients:
+        indicators.append(
+            '<span class="message-indicator message-indicator-direct" '
+            'title="Direct recipient (To)">DIRECT</span>'
+        )
+    if (
+        mailbox_email
+        and mailbox_email in cc_recipients
+        and mailbox_email not in to_recipients
+    ):
+        indicators.append(
+            '<span class="message-indicator message-indicator-cc" '
+            'title="Carbon copy">CC</span>'
+        )
+    if re.match(
+        r"^\s*re(?:\[\d+\])?\s*:",
+        email.subject or "",
+        re.IGNORECASE,
+    ):
+        indicators.append(
+            '<span class="message-indicator message-indicator-reply" '
+            'title="Reply">RE</span>'
+        )
+    if re.match(
+        r"^\s*(?:fwd|fw|forward)(?:\[\d+\])?\s*:",
+        email.subject or "",
+        re.IGNORECASE,
+    ):
+        indicators.append(
+            '<span class="message-indicator message-indicator-forward" '
+            'title="Forwarded message">FWD</span>'
+        )
+    if not indicators:
+        return ""
+    return (
+        '<div class="message-indicators" aria-label="Message classification">'
+        f'{"".join(indicators)}</div>'
+    )
 
 
 def build_email_footer_html(email, *, user=None):
@@ -209,7 +282,8 @@ def render_email_to_pdf(email, *, include_replies=False, user=None):
                 page.route("**/*", lambda route: route.abort())
                 page.set_content(html, wait_until="domcontentloaded", timeout=30000)
                 return page.pdf(
-                    format="A4",
+                    width=PDF_PAGE_WIDTH,
+                    height=PDF_PAGE_HEIGHT,
                     print_background=True,
                     display_header_footer=True,
                     header_template="<div></div>",

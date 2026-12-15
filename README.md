@@ -22,6 +22,8 @@ py -3.12 -m venv .venv
 python -m pip install --upgrade pip
 pip install -r requirements.txt
 Copy-Item .env.example .env
+sudo apt-get update && sudo apt-get install -y libatomic1
+sudo /home/penro/projects/email_printing_tool/.venv/bin/python -m playwright install-deps chromium
 python -m playwright install chromium
 ```
 
