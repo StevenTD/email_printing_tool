@@ -1,13 +1,18 @@
 {% extends "base.html" %}
 
-{% block title %}Compose email · MailPrint{% endblock %}
+{% block title %}{{ compose_title|default:"Compose email" }} · MailPrint{% endblock %}
 
 {% block content %}
 <div class="mx-auto" style="max-width: 1000px">
   <div class="mb-3">
-    <h1 class="h2 mb-1">Compose email</h1>
+    {% if source_email %}
+      <a class="link-secondary text-decoration-none" href="{% url 'mails:detail' source_email.pk %}">
+        ← Back to email
+      </a>
+    {% endif %}
+    <h1 class="h2 mb-1">{{ compose_title|default:"Compose email" }}</h1>
     <p class="text-body-secondary mb-0">
-      Send email through the configured Gmail account. The default message body updates its placeholders as you enter the subject and recipient.
+      Send email through the configured Gmail account. The default message body updates its placeholders as you enter the subject and recipients.
     </p>
   </div>
 
@@ -42,6 +47,16 @@
       {% endfor %}
       {% if form.non_field_errors %}
         <div class="alert alert-danger" role="alert">{{ form.non_field_errors }}</div>
+      {% endif %}
+      {% if forwarded_attachments %}
+        <div class="alert alert-info py-2" role="status">
+          The original email’s {{ forwarded_attachments|length }} available attachment{{ forwarded_attachments|length|pluralize }} will be forwarded.
+        </div>
+      {% endif %}
+      {% if unavailable_attachment_count %}
+        <div class="alert alert-warning py-2" role="status">
+          {{ unavailable_attachment_count }} original attachment{{ unavailable_attachment_count|pluralize }} could not be forwarded because its file is unavailable.
+        </div>
       {% endif %}
       <section class="border rounded p-3 mt-4" aria-labelledby="compose-preview-heading">
         <h2 class="h5" id="compose-preview-heading">Live email preview</h2>
@@ -83,13 +98,14 @@
     </div>
     <div class="card-footer bg-white d-flex flex-wrap justify-content-between align-items-center gap-2">
       <span class="small text-body-secondary">Bcc recipients are hidden from other recipients.</span>
-      <button class="btn btn-primary" type="submit">Send email</button>
+      <button class="btn btn-primary" type="submit">{{ send_button_label|default:"Send email" }}</button>
     </div>
   </form>
 </div>
 {{ footer_preview_html|json_script:"compose-footer-html" }}
 {{ compose_template_body|json_script:"compose-template-body" }}
 {{ compose_template_variables|json_script:"compose-template-variables" }}
+{{ forwarded_attachment_names|json_script:"forwarded-attachment-names" }}
 <script>
   (() => {
     const footerHtml = JSON.parse(
@@ -100,6 +116,9 @@
     );
     const templateVariables = JSON.parse(
       document.getElementById("compose-template-variables").textContent
+    );
+    const forwardedAttachmentNames = JSON.parse(
+      document.getElementById("forwarded-attachment-names").textContent
     );
     const templateAutofill = document.getElementById("compose-template-autofill");
     const bodyField = document.getElementById("{{ form.body.id_for_label|escapejs }}");
@@ -228,7 +247,10 @@
     function updateEmailPreview() {
       Object.entries(previewFields).forEach(([name, field]) => {
         previewValues[name].textContent = name === "attachments"
-          ? Array.from(field.files, (file) => file.name).join(", ") || "None"
+          ? [
+              ...forwardedAttachmentNames,
+              ...Array.from(field.files, (file) => file.name),
+            ].join(", ") || "None"
           : field.value || (name === "cc" ? "None" : "");
       });
 

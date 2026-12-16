@@ -167,6 +167,10 @@ and messages composed here. Addresses from existing sent acknowledgements are
 imported when the contact-history migration is applied. Gmail SMTP delivery
 uses the same encrypted account credentials as acknowledgement replies. The
 live message preview reflects the configured footer before sending.
+Email details also offer Reply, Reply all, and Forward. Replies preserve Gmail
+thread headers (`In-Reply-To` and `References`); Reply all excludes the mailbox
+and never adds original Bcc recipients. Forwarding includes available original
+attachments and the forwarded message content.
 
 The Templates page manages the default compose body, which is enabled with a
 sample message after migration. Supported placeholders include `{sender}`,

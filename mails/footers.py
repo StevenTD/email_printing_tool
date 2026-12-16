@@ -1,11 +1,10 @@
 import html
 import re
-from html.parser import HTMLParser
 
 from core.models import get_user_department
 from rules.models import EmailFooterSetting
 
-from .rendering import sanitize_email_display_html
+from .rendering import email_html_to_text, sanitize_email_display_html
 
 
 EMAIL_FOOTER_VARIABLES = {
@@ -18,56 +17,6 @@ EMAIL_FOOTER_VARIABLES = {
 
 class EmailFooterError(Exception):
     pass
-
-
-class _FooterTextParser(HTMLParser):
-    BLOCK_TAGS = {
-        "blockquote",
-        "br",
-        "dd",
-        "div",
-        "dl",
-        "dt",
-        "h1",
-        "h2",
-        "h3",
-        "h4",
-        "hr",
-        "li",
-        "ol",
-        "p",
-        "pre",
-        "table",
-        "tr",
-        "ul",
-    }
-
-    def __init__(self):
-        super().__init__(convert_charrefs=True)
-        self.parts = []
-        self.in_style = False
-
-    def handle_starttag(self, tag, attrs):
-        if tag == "style":
-            self.in_style = True
-            return
-        if tag in self.BLOCK_TAGS:
-            self.parts.append("\n")
-        elif tag == "img":
-            alt_text = dict(attrs).get("alt", "")
-            if alt_text:
-                self.parts.append(alt_text)
-
-    def handle_endtag(self, tag):
-        if tag == "style":
-            self.in_style = False
-            return
-        if tag in self.BLOCK_TAGS:
-            self.parts.append("\n")
-
-    def handle_data(self, data):
-        if not self.in_style:
-            self.parts.append(data)
 
 
 def validate_email_footer_html(body_html):
@@ -90,13 +39,6 @@ def _footer_variables(configuration, user):
     }
 
 
-def _footer_html_to_text(body_html):
-    parser = _FooterTextParser()
-    parser.feed(body_html)
-    parser.close()
-    return re.sub(r"\n{3,}", "\n\n", "".join(parser.parts)).strip()
-
-
 def render_email_footer_html(configuration, user=None):
     setting = EmailFooterSetting.objects.filter(pk=1, enabled=True).first()
     if setting is None or not setting.body_html.strip():
@@ -117,7 +59,7 @@ def apply_email_footer(text_body, html_body, configuration, user=None):
     if not rendered:
         return text_body, html_body
 
-    plain_footer = _footer_html_to_text(rendered)
+    plain_footer = email_html_to_text(rendered)
     original_text_body = text_body
     if plain_footer:
         text_body = f"{text_body.rstrip()}\n\n{plain_footer}"

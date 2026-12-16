@@ -1,3 +1,4 @@
+import re
 from html import escape, unescape
 from html.parser import HTMLParser
 
@@ -129,6 +130,54 @@ class _HTMLMarkupDetector(HTMLParser):
         self.has_markup = True
 
 
+class _PlainTextEmailParser(HTMLParser):
+    BLOCK_TAGS = {
+        "blockquote",
+        "br",
+        "dd",
+        "div",
+        "dl",
+        "dt",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "hr",
+        "li",
+        "ol",
+        "p",
+        "pre",
+        "table",
+        "tr",
+        "ul",
+    }
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.parts = []
+        self.hidden_depth = 0
+
+    def handle_starttag(self, tag, attrs):
+        if tag in {"script", "style"}:
+            self.hidden_depth += 1
+        elif not self.hidden_depth and tag in self.BLOCK_TAGS:
+            self.parts.append("\n")
+        elif not self.hidden_depth and tag == "img":
+            alt_text = dict(attrs).get("alt", "")
+            if alt_text:
+                self.parts.append(alt_text)
+
+    def handle_endtag(self, tag):
+        if tag in {"script", "style"}:
+            self.hidden_depth = max(0, self.hidden_depth - 1)
+        elif not self.hidden_depth and tag in self.BLOCK_TAGS:
+            self.parts.append("\n")
+
+    def handle_data(self, data):
+        if not self.hidden_depth:
+            self.parts.append(data)
+
+
 def _contains_html_markup(value):
     parser = _HTMLMarkupDetector()
     parser.feed(value)
@@ -171,6 +220,13 @@ def sanitize_email_display_html(value):
         strip=True,
         css_sanitizer=EMAIL_DISPLAY_CSS_SANITIZER,
     )
+
+
+def email_html_to_text(value):
+    parser = _PlainTextEmailParser()
+    parser.feed(value or "")
+    parser.close()
+    return re.sub(r"\n{3,}", "\n\n", "".join(parser.parts)).strip()
 
 
 def build_email_display_content(body_html, body_text):

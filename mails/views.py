@@ -2,6 +2,7 @@ import hashlib
 import re
 import shutil
 import tempfile
+from email.utils import formataddr, getaddresses, parseaddr
 from io import BytesIO
 from urllib.parse import urlencode
 
@@ -32,6 +33,7 @@ from .acknowledgements import (
     AcknowledgementError,
     DuplicateAcknowledgementError,
     build_reply_message,
+    get_email_reply_thread_headers,
     send_acknowledgement,
 )
 from .edats import (
@@ -53,7 +55,11 @@ from .forms import (
 )
 from .models import Acknowledgement, EmailAttachment, ReceivedEmail
 from .outgoing import OutgoingEmailError, search_email_contacts, send_outgoing_email
-from .rendering import build_email_display_document, sanitize_email_html
+from .rendering import (
+    build_email_display_document,
+    email_html_to_text,
+    sanitize_email_html,
+)
 from rules.models import ComposeEmailTemplate
 
 
@@ -181,22 +187,196 @@ def _join_recipient_names(names):
     return f"{', '.join(names[:-1])}, and {names[-1]}"
 
 
+def _parse_recipients(raw_recipients):
+    if not isinstance(raw_recipients, (list, tuple)):
+        return []
+    headers = [value for value in raw_recipients if isinstance(value, str)]
+    if any("\r" in value or "\n" in value for value in headers):
+        return []
+    return [
+        (display_name.strip(), address)
+        for display_name, address in getaddresses(headers)
+        if address
+    ]
+
+
+def _format_recipients(recipients):
+    return ", ".join(
+        formataddr((display_name, address))
+        for display_name, address in recipients
+    )
+
+
+def _reply_recipients(email, configuration, reply_all):
+    sender_display_name, sender_address = parseaddr(email.sender)
+    if not sender_address:
+        raise AcknowledgementError("The sender address is missing or invalid.")
+
+    to_addresses = [(sender_display_name, sender_address)]
+    cc_addresses = []
+    if not reply_all:
+        return to_addresses, cc_addresses
+
+    mailbox_address = parseaddr(configuration.imap_email)[1].casefold()
+    to_keys = {sender_address.casefold()}
+    cc_keys = set()
+    for recipient in _parse_recipients(email.to_recipients):
+        address_key = recipient[1].casefold()
+        if address_key != mailbox_address and address_key not in to_keys:
+            to_addresses.append(recipient)
+            to_keys.add(address_key)
+    for recipient in _parse_recipients(email.cc_recipients):
+        address_key = recipient[1].casefold()
+        if (
+            address_key != mailbox_address
+            and address_key not in to_keys
+            and address_key not in cc_keys
+        ):
+            cc_addresses.append(recipient)
+            cc_keys.add(address_key)
+    return to_addresses, cc_addresses
+
+
+def _email_date_label(email):
+    return (
+        timezone.localtime(email.date_received).strftime("%a, %b %d, %Y at %I:%M %p")
+        if email.date_received
+        else "Unknown date"
+    )
+
+
+def _original_message_body(email):
+    if email.body_text:
+        return email.body_text
+    if email.body_html:
+        return email_html_to_text(email.body_html) or "(No message body.)"
+    return "(No message body.)"
+
+
+def _quoted_reply(email):
+    original_body = _original_message_body(email)
+    quoted_body = "\n".join(f"> {line}" for line in original_body.splitlines())
+    return (
+        f"\n\nOn {_email_date_label(email)}, "
+        f"{email.sender or 'the sender'} wrote:\n{quoted_body}"
+    )
+
+
+def _forwarded_message(email):
+    lines = [
+        "---------- Forwarded message ---------",
+        f"From: {email.sender or '(unknown sender)'}",
+        f"Date: {_email_date_label(email)}",
+        f"Subject: {email.subject or '(no subject)'}",
+    ]
+    to_addresses = _parse_recipients(email.to_recipients)
+    cc_addresses = _parse_recipients(email.cc_recipients)
+    if to_addresses:
+        lines.append(f"To: {_format_recipients(to_addresses)}")
+    if cc_addresses:
+        lines.append(f"Cc: {_format_recipients(cc_addresses)}")
+    lines.extend(["", _original_message_body(email)])
+    return "\n\n" + "\n".join(lines)
+
+
+def _prefixed_subject(subject, prefix):
+    subject = subject or "(no subject)"
+    if prefix == "Re" and re.match(r"^\s*re(?:\[\d+\])?\s*:", subject, re.IGNORECASE):
+        return subject
+    if prefix == "Fwd" and re.match(r"^\s*(?:fwd|fw)\s*:", subject, re.IGNORECASE):
+        return subject
+    return f"{prefix}: {subject}"
+
+
 @login_required
 def compose_email(request):
+    return _compose_email(request)
+
+
+@login_required
+def reply_email(request, email_id):
+    email = get_object_or_404(ReceivedEmail, pk=email_id)
+    return _compose_email(request, email=email, mode="reply")
+
+
+@login_required
+def reply_all_email(request, email_id):
+    email = get_object_or_404(ReceivedEmail, pk=email_id)
+    return _compose_email(request, email=email, mode="reply_all")
+
+
+@login_required
+def forward_email(request, email_id):
+    email = get_object_or_404(ReceivedEmail, pk=email_id)
+    return _compose_email(request, email=email, mode="forward")
+
+
+def _compose_email(request, *, email=None, mode="new"):
     require_mailprint_operator(request.user)
     configuration, _ = AppConfiguration.objects.get_or_create(key=1)
+    is_reply = mode in {"reply", "reply_all"}
+    is_reply_all = mode == "reply_all"
+    is_forward = mode == "forward"
+    initial = {}
+    reply_headers = {}
+    forwarded_attachments = []
+    unavailable_attachment_count = 0
+
+    if is_reply:
+        try:
+            parent_message_id, references = get_email_reply_thread_headers(email)
+            reply_to, reply_cc = _reply_recipients(
+                email,
+                configuration,
+                is_reply_all,
+            )
+        except AcknowledgementError as exc:
+            messages.error(request, str(exc))
+            return redirect("mails:detail", email.pk)
+        initial.update(
+            {
+                "to": _format_recipients(reply_to),
+                "cc": _format_recipients(reply_cc),
+                "subject": _prefixed_subject(email.subject, "Re"),
+            }
+        )
+        reply_headers = {
+            "in_reply_to": parent_message_id,
+            "references": references,
+        }
+        body_suffix = _quoted_reply(email)
+    elif is_forward:
+        initial["subject"] = _prefixed_subject(email.subject, "Fwd")
+        body_suffix = _forwarded_message(email)
+        original_attachments = list(email.attachments.all())
+        forwarded_attachments = [
+            attachment for attachment in original_attachments if attachment.file
+        ]
+        unavailable_attachment_count = (
+            len(original_attachments) - len(forwarded_attachments)
+        )
+    else:
+        body_suffix = ""
+
     compose_template = ComposeEmailTemplate.objects.filter(
         pk=1,
         enabled=True,
     ).first()
-    compose_template_body = compose_template.body if compose_template else ""
+    default_body = compose_template.body if compose_template else ""
+    default_body = f"{default_body}{body_suffix}"
+    compose_template_body = default_body if compose_template else ""
+    initial["body"] = default_body if compose_template else body_suffix
+    if not email:
+        initial["body"] = default_body
+
     office_name = (configuration.office_name or "").strip()
+    department = get_user_department(request.user)
     compose_template_variables = {
         "sender": office_name or configuration.imap_email,
         "sender_email": configuration.imap_email,
         "office_name": office_name,
-        "department": get_user_department(request.user),
-        "user_department": get_user_department(request.user),
+        "department": department,
+        "user_department": department,
     }
     footer_preview_error = ""
     try:
@@ -207,7 +387,7 @@ def compose_email(request):
     form = ComposeEmailForm(
         request.POST if request.method == "POST" else None,
         request.FILES if request.method == "POST" else None,
-        initial={"body": compose_template_body},
+        initial=initial,
     )
     if request.method == "POST" and form.is_valid():
         recipients = form.cleaned_data["to"]
@@ -223,7 +403,7 @@ def compose_email(request):
             compose_template
             and request.POST.get("compose_template_autofill") == "true"
         ):
-            body_source = compose_template.body
+            body_source = compose_template_body
         body = render_compose_template(
             body_source,
             configuration,
@@ -240,13 +420,38 @@ def compose_email(request):
                 subject=form.cleaned_data["subject"],
                 body=body,
                 attachments=form.cleaned_data["attachments"],
+                forwarded_attachments=forwarded_attachments,
+                in_reply_to=reply_headers.get("in_reply_to", ""),
+                references=reply_headers.get("references", ()),
                 user=request.user,
             )
         except OutgoingEmailError as exc:
             messages.error(request, str(exc))
         else:
-            messages.success(request, "Email sent successfully.")
+            messages.success(
+                request,
+                "Reply sent successfully."
+                if is_reply
+                else "Forwarded email sent successfully."
+                if is_forward
+                else "Email sent successfully.",
+            )
+            if email:
+                return redirect("mails:detail", email.pk)
             return redirect("mails:compose")
+
+    compose_title = (
+        "Reply all" if is_reply_all
+        else "Reply" if is_reply
+        else "Forward email" if is_forward
+        else "Compose email"
+    )
+    send_button_label = (
+        "Send reply all" if is_reply_all
+        else "Send reply" if is_reply
+        else "Forward email" if is_forward
+        else "Send email"
+    )
 
     return render(
         request,
@@ -259,6 +464,14 @@ def compose_email(request):
             "footer_preview_error": footer_preview_error,
             "compose_template_body": compose_template_body,
             "compose_template_variables": compose_template_variables,
+            "compose_title": compose_title,
+            "send_button_label": send_button_label,
+            "source_email": email,
+            "forwarded_attachments": forwarded_attachments,
+            "forwarded_attachment_names": [
+                attachment.filename for attachment in forwarded_attachments
+            ],
+            "unavailable_attachment_count": unavailable_attachment_count,
         },
     )
 

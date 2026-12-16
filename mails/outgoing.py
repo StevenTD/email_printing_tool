@@ -30,6 +30,9 @@ def build_outgoing_message(
     subject,
     body,
     attachments=(),
+    forwarded_attachments=(),
+    in_reply_to="",
+    references=(),
     user=None,
 ):
     sender_address = parseaddr(configuration.imap_email)[1]
@@ -53,6 +56,18 @@ def build_outgoing_message(
     message["Subject"] = subject
     message["Date"] = formatdate(localtime=True)
     message["Message-ID"] = make_msgid(domain="mailprint.local")
+    if in_reply_to:
+        if not re.fullmatch(r"<[^<>\s]+>", in_reply_to):
+            raise OutgoingEmailError("The reply-to email Message-ID is invalid.")
+        reference_ids = list(references)
+        if any(not re.fullmatch(r"<[^<>\s]+>", item) for item in reference_ids):
+            raise OutgoingEmailError("The email thread References header is invalid.")
+        if in_reply_to not in reference_ids:
+            reference_ids.append(in_reply_to)
+        while len(reference_ids) > 1 and len(" ".join(reference_ids)) > 900:
+            reference_ids.pop(0)
+        message["In-Reply-To"] = in_reply_to
+        message["References"] = " ".join(reference_ids)
     body, body_html = apply_email_footer(body, None, configuration, user)
     message.set_content(body, charset="utf-8")
     if body_html is not None:
@@ -71,6 +86,28 @@ def build_outgoing_message(
             subtype=subtype,
             filename=filename,
         )
+
+    for attachment in forwarded_attachments:
+        if not attachment.file:
+            continue
+        filename = PurePosixPath(
+            attachment.filename.replace("\\", "/")
+        ).name
+        filename = re.sub(r"[\x00-\x1f\x7f]", "", filename).strip() or "attachment"
+        content_type = attachment.content_type
+        if not re.fullmatch(
+            r"[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+-]+",
+            content_type or "",
+        ):
+            content_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+        maintype, subtype = content_type.split("/", 1)
+        with attachment.file.open("rb") as source:
+            message.add_attachment(
+                source.read(),
+                maintype=maintype,
+                subtype=subtype,
+                filename=filename,
+            )
 
     envelope_recipients = [
         address
@@ -110,6 +147,9 @@ def send_outgoing_email(
     subject,
     body,
     attachments=(),
+    forwarded_attachments=(),
+    in_reply_to="",
+    references=(),
     user=None,
 ):
     configuration, _ = AppConfiguration.objects.get_or_create(key=1)
@@ -117,10 +157,18 @@ def send_outgoing_email(
         raise OutgoingEmailError(
             "Run 'python manage.py configure_mail' to configure Gmail SMTP credentials."
         )
-    if (
-        sum(uploaded_file.size for uploaded_file in attachments)
-        > MAX_OUTGOING_ATTACHMENT_BYTES
-    ):
+    total_attachment_bytes = sum(uploaded_file.size for uploaded_file in attachments)
+    try:
+        total_attachment_bytes += sum(
+            max(attachment.size_bytes, attachment.file.size)
+            for attachment in forwarded_attachments
+            if attachment.file
+        )
+    except (OSError, ValueError) as exc:
+        raise OutgoingEmailError(
+            f"Could not read an original attachment for forwarding: {exc}"
+        ) from exc
+    if total_attachment_bytes > MAX_OUTGOING_ATTACHMENT_BYTES:
         raise OutgoingEmailError("Attachments must total 17 MiB or less per email.")
 
     try:
@@ -132,6 +180,9 @@ def send_outgoing_email(
             subject=subject,
             body=body,
             attachments=attachments,
+            forwarded_attachments=forwarded_attachments,
+            in_reply_to=in_reply_to,
+            references=references,
             user=user,
         )
     except (EmailFooterError, OSError, UnicodeError, ValueError) as exc:
@@ -197,7 +248,7 @@ def send_outgoing_email(
             "to_count": len(to_addresses),
             "cc_count": len(cc_addresses),
             "bcc_count": len(bcc_addresses),
-            "attachment_count": len(attachments),
+            "attachment_count": len(attachments) + len(forwarded_attachments),
         },
     )
     return message["Message-ID"]

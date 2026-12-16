@@ -1165,8 +1165,165 @@ class MailInboxViewTests(TestCase):
             subject="A message",
             body="Hello there.",
             attachments=[],
+            forwarded_attachments=[],
+            in_reply_to="",
+            references=(),
             user=self.user,
         )
+
+    def test_reply_all_prefills_thread_recipients_and_original_quote(self):
+        AppConfiguration.objects.create(
+            key=1,
+            imap_email="mailbox@example.test",
+            office_name="PENRO Aklan",
+        )
+        self.email.sender = "Sender Name <sender@example.test>"
+        self.email.to_recipients = [
+            "mailbox@example.test",
+            "colleague@example.test",
+            "sender@example.test",
+        ]
+        self.email.cc_recipients = [
+            "copy@example.test",
+            "mailbox@example.test",
+            "colleague@example.test",
+        ]
+        self.email.bcc_recipients = ["hidden@example.test"]
+        self.email.save()
+
+        response = self.client.get(
+            reverse("mails:reply_all", args=[self.email.pk])
+        )
+
+        self.assertEqual(response.status_code, 200)
+        form = response.context["form"]
+        self.assertEqual(
+            form["to"].value(),
+            "Sender Name <sender@example.test>, colleague@example.test",
+        )
+        self.assertEqual(form["cc"].value(), "copy@example.test")
+        self.assertEqual(form["subject"].value(), "Re: Quarterly report")
+        self.assertIn("> See the report.", form["body"].value())
+        self.assertNotIn("hidden@example.test", form["to"].value())
+        self.assertNotIn("hidden@example.test", form["cc"].value())
+
+    @patch("mails.views.send_outgoing_email")
+    def test_reply_send_passes_gmail_thread_headers(self, send_email):
+        AppConfiguration.objects.create(
+            key=1,
+            imap_email="mailbox@example.test",
+            office_name="PENRO Aklan",
+        )
+        raw_message = EmailMessage()
+        raw_message["Message-ID"] = self.email.message_id
+        raw_message["References"] = "<root@example.test>"
+        self.email.raw_email_file.save(
+            "reply-source.eml",
+            ContentFile(raw_message.as_bytes()),
+            save=True,
+        )
+
+        response = self.client.post(
+            reverse("mails:reply", args=[self.email.pk]),
+            {
+                "to": "sender@example.test",
+                "cc": "",
+                "bcc": "",
+                "subject": "Re: Quarterly report",
+                "body": "Thanks for the report.",
+                "compose_template_autofill": "false",
+            },
+        )
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(
+            send_email.call_args.kwargs["in_reply_to"],
+            self.email.message_id,
+        )
+        self.assertEqual(
+            send_email.call_args.kwargs["references"],
+            ["<root@example.test>", self.email.message_id],
+        )
+        self.assertEqual(
+            send_email.call_args.kwargs["subject"],
+            "Re: Quarterly report",
+        )
+
+    def test_email_detail_has_reply_and_forward_actions(self):
+        response = self.client.get(reverse("mails:detail", args=[self.email.pk]))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Reply all")
+        self.assertContains(response, "Forward")
+
+    @patch("mails.views.send_outgoing_email")
+    def test_forward_prefills_original_and_passes_saved_attachments(
+        self,
+        send_email,
+    ):
+        self.email.body_text = ""
+        self.email.body_html = "<p>Only HTML body</p><script>ignore()</script>"
+        self.email.save()
+        with tempfile.TemporaryDirectory() as media_root:
+            with override_settings(MEDIA_ROOT=media_root):
+                attachment = EmailAttachment.objects.create(
+                    email=self.email,
+                    filename="report.txt",
+                    content_type="text/plain",
+                    size_bytes=len(b"Original attachment"),
+                )
+                attachment.file.save(
+                    "report.txt",
+                    ContentFile(b"Original attachment"),
+                    save=True,
+                )
+
+                response = self.client.get(
+                    reverse("mails:forward", args=[self.email.pk])
+                )
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(
+                    response.context["form"]["subject"].value(),
+                    "Fwd: Quarterly report",
+                )
+                self.assertIn(
+                    "---------- Forwarded message ---------",
+                    response.context["form"]["body"].value(),
+                )
+                self.assertIn(
+                    "Only HTML body",
+                    response.context["form"]["body"].value(),
+                )
+                self.assertNotIn(
+                    "ignore()",
+                    response.context["form"]["body"].value(),
+                )
+                self.assertEqual(
+                    response.context["forwarded_attachment_names"],
+                    ["report.txt"],
+                )
+
+                sent = self.client.post(
+                    reverse("mails:forward", args=[self.email.pk]),
+                    {
+                        "to": "forward-recipient@example.test",
+                        "cc": "",
+                        "bcc": "",
+                        "subject": "Fwd: Quarterly report",
+                        "body": "See forwarded message.",
+                        "compose_template_autofill": "false",
+                    },
+                )
+
+                self.assertEqual(sent.status_code, 302)
+                self.assertEqual(
+                    send_email.call_args.kwargs["forwarded_attachments"],
+                    [attachment],
+                )
+                self.assertEqual(
+                    send_email.call_args.kwargs["in_reply_to"],
+                    "",
+                )
 
     def test_contact_search_returns_no_results_for_short_queries(self):
         EmailContact.objects.create(address="records@example.test")
@@ -1239,6 +1396,55 @@ class OutgoingEmailTests(TestCase):
         html_part = message.get_body(preferencelist=("html",))
         self.assertIsNotNone(html_part)
         self.assertIn("Regards, PENRO Aklan", html_part.get_content())
+
+    def test_build_outgoing_message_preserves_thread_and_forwards_saved_attachment(self):
+        source_email = ReceivedEmail.objects.create(
+            message_id="<forward-source@example.test>",
+            imap_folder="INBOX",
+            imap_uidvalidity=912,
+            imap_uid=1902,
+        )
+        with tempfile.TemporaryDirectory() as media_root:
+            with override_settings(MEDIA_ROOT=media_root):
+                attachment = EmailAttachment.objects.create(
+                    email=source_email,
+                    filename="original.txt",
+                    content_type="text/plain",
+                    size_bytes=len(b"Original file"),
+                )
+                attachment.file.save(
+                    "original.txt",
+                    ContentFile(b"Original file"),
+                    save=True,
+                )
+
+                message, _, _ = build_outgoing_message(
+                    self.configuration,
+                    to_addresses=[("", "recipient@example.test")],
+                    cc_addresses=[],
+                    bcc_addresses=[],
+                    subject="Re: Original subject",
+                    body="Reply body",
+                    forwarded_attachments=[attachment],
+                    in_reply_to="<forward-source@example.test>",
+                    references=[
+                        "<root@example.test>",
+                        "<forward-source@example.test>",
+                    ],
+                )
+
+                self.assertEqual(
+                    message["In-Reply-To"],
+                    "<forward-source@example.test>",
+                )
+                self.assertEqual(
+                    message["References"],
+                    "<root@example.test> <forward-source@example.test>",
+                )
+                attached_parts = list(message.iter_attachments())
+                self.assertEqual(len(attached_parts), 1)
+                self.assertEqual(attached_parts[0].get_filename(), "original.txt")
+                self.assertEqual(attached_parts[0].get_content(), "Original file")
 
     def test_send_outgoing_email_uses_gmail_smtp_and_remembers_recipients(self):
         attachments = [

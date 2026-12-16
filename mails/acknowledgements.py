@@ -136,6 +136,13 @@ def validate_acknowledgement_html_template(body):
             )
 
 
+def get_email_reply_thread_headers(email):
+    parent_message_id = (email.message_id or "").strip()
+    if not MESSAGE_ID_PATTERN.fullmatch(parent_message_id):
+        raise AcknowledgementError("The incoming email has no valid Message-ID to reply to.")
+    return parent_message_id, _thread_references(email, parent_message_id)
+
+
 def build_reply_message(
     email,
     template,
@@ -170,9 +177,7 @@ def build_reply_message(
                 cc_addresses.append(address)
                 cc_keys.add(address_key)
     recipient = ", ".join(to_addresses + cc_addresses)
-    parent_message_id = (email.message_id or "").strip()
-    if not MESSAGE_ID_PATTERN.fullmatch(parent_message_id):
-        raise AcknowledgementError("The incoming email has no valid Message-ID to reply to.")
+    parent_message_id, references = get_email_reply_thread_headers(email)
 
     variables = _acknowledgement_variables(
         email,
@@ -184,7 +189,6 @@ def build_reply_message(
     body = Formatter().vformat(template.body, (), variables)
     subject = email.subject or "(no subject)"
     reply_subject = subject if subject.casefold().startswith("re:") else f"Re: {subject}"
-    references = _thread_references(email, parent_message_id)
     message = MimeEmailMessage()
     message["From"] = formataddr(
         (configuration.office_name, configuration.imap_email),
