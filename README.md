@@ -150,6 +150,17 @@ IMAP and SMTP. SMTP uses Gmail SSL on port 465. Failed sends are retained in the
 email acknowledgement history and worker error log. Automated tests mock SMTP
 and do not send real email.
 
+### Compose email
+
+Operators can choose **Compose** in the navigation to send an email from the
+configured Gmail account. The form supports multiple To, Cc, and Bcc recipients,
+plain-text message bodies, and attachments up to 17 MiB total per message.
+Recipient suggestions search addresses used in MailPrint's sent acknowledgements
+and messages composed here. Addresses from existing sent acknowledgements are
+imported when the contact-history migration is applied. Gmail SMTP delivery
+uses the same encrypted account credentials as acknowledgement replies. Apply
+pending database migrations with `python manage.py migrate` when upgrading.
+
 ### EDATS tracking acknowledgements
 
 On an email detail page, choose **Send EDATS acknowledgement** to look up an

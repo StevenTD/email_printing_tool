@@ -1,0 +1,110 @@
+{% extends "base.html" %}
+
+{% block title %}Compose email · MailPrint{% endblock %}
+
+{% block content %}
+<div class="mx-auto" style="max-width: 1000px">
+  <div class="mb-3">
+    <h1 class="h2 mb-1">Compose email</h1>
+    <p class="text-body-secondary mb-0">Send email through the configured Gmail account.</p>
+  </div>
+
+  <form method="post" enctype="multipart/form-data" class="card shadow-sm">
+    {% csrf_token %}
+    <div class="card-body">
+      <div class="mb-3">
+        <label class="form-label" for="compose-from">From</label>
+        <input id="compose-from" class="form-control" value="{{ mailprint_configuration.imap_email }}" readonly>
+      </div>
+
+      <datalist id="email-contact-suggestions"></datalist>
+      <span id="email-contact-search-status" class="visually-hidden" aria-live="polite"></span>
+      {% for field in form %}
+        <div class="mb-3">
+          <label class="form-label" for="{{ field.id_for_label }}">{{ field.label }}</label>
+          {{ field }}
+          {% if field.name == "to" or field.name == "cc" or field.name == "bcc" %}
+            <div class="form-text">Type at least two characters to search addresses used in MailPrint outgoing emails. Suggestions show a saved display name or one found in a previous email, when available.</div>
+          {% endif %}
+          {% if field.help_text %}<div class="form-text">{{ field.help_text }}</div>{% endif %}
+          {% for error in field.errors %}<div class="text-danger small">{{ error }}</div>{% endfor %}
+        </div>
+      {% endfor %}
+      {% if form.non_field_errors %}
+        <div class="alert alert-danger" role="alert">{{ form.non_field_errors }}</div>
+      {% endif %}
+    </div>
+    <div class="card-footer bg-white d-flex flex-wrap justify-content-between align-items-center gap-2">
+      <span class="small text-body-secondary">Bcc recipients are hidden from other recipients.</span>
+      <button class="btn btn-primary" type="submit">Send email</button>
+    </div>
+  </form>
+</div>
+<script>
+  (() => {
+    const contactSearchUrl = "{{ email_contact_search_url|escapejs }}";
+    const datalist = document.getElementById("email-contact-suggestions");
+    const searchStatus = document.getElementById("email-contact-search-status");
+    const recipientFields = document.querySelectorAll(
+      'input[list="email-contact-suggestions"]'
+    );
+    let searchTimeout;
+    let activeController;
+
+    recipientFields.forEach((field) => {
+      field.addEventListener("input", () => {
+        window.clearTimeout(searchTimeout);
+        if (activeController) activeController.abort();
+        const separatorIndex = Math.max(
+          field.value.lastIndexOf(","),
+          field.value.lastIndexOf(";")
+        );
+        const prefix = field.value.slice(0, separatorIndex + 1);
+        const query = field.value.slice(separatorIndex + 1).trim();
+        if (query.length < 2) {
+          datalist.replaceChildren();
+          searchStatus.textContent = "";
+          return;
+        }
+        searchTimeout = window.setTimeout(async () => {
+          activeController = new AbortController();
+          try {
+            const url = new URL(contactSearchUrl, window.location.origin);
+            url.searchParams.set("q", query);
+            const response = await fetch(url, {
+              headers: { Accept: "application/json" },
+              signal: activeController.signal,
+            });
+            if (!response.ok) {
+              searchStatus.textContent = "Could not load address suggestions.";
+              return;
+            }
+            const payload = await response.json();
+            datalist.replaceChildren(
+              ...payload.results.map((contact) => {
+                const option = document.createElement("option");
+                option.value = `${prefix}${contact.address}`;
+                option.label = contact.display_name
+                  ? `${contact.display_name} <${contact.address}>`
+                  : contact.address;
+                option.title = contact.display_name
+                  ? `Sender display name: ${contact.display_name}`
+                  : contact.address;
+                return option;
+              })
+            );
+            searchStatus.textContent = payload.results.length
+              ? `${payload.results.length} address suggestions available.`
+              : "No matching addresses found.";
+          } catch (error) {
+            if (error.name !== "AbortError") {
+              datalist.replaceChildren();
+              searchStatus.textContent = "Could not load address suggestions.";
+            }
+          }
+        }, 200);
+      });
+    });
+  })();
+</script>
+{% endblock %}

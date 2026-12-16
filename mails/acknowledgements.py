@@ -16,6 +16,7 @@ from core.models import AppConfiguration, AuditLog, WorkerLog, get_user_departme
 from rules.models import AcknowledgementTemplate
 
 from .models import Acknowledgement, ReceivedEmail
+from .outgoing import remember_email_contacts
 
 
 ACKNOWLEDGEMENT_VARIABLES = {
@@ -346,6 +347,13 @@ def send_acknowledgement(
     acknowledgement.sent_at = sent_at
     acknowledgement.error_message = ""
     acknowledgement.save(update_fields=["status", "sent_at", "error_message"])
+    remember_email_contacts(
+        [
+            (display_name, address)
+            for display_name, address in getaddresses([recipient])
+            if address
+        ]
+    )
     email.acknowledged = True
     email.acknowledged_at = sent_at
     email.save(update_fields=["acknowledged", "acknowledged_at"])

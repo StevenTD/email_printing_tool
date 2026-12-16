@@ -9,8 +9,10 @@ from unittest.mock import patch
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
 from django.core.files.base import ContentFile
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import IntegrityError, transaction
 from django.test import TestCase, override_settings
+from django.utils.datastructures import MultiValueDict
 from django.urls import reverse
 
 from core.models import AppConfiguration, AuditLog, UserProfile, WorkerLog
@@ -22,6 +24,7 @@ from .acknowledgements import (
     send_acknowledgement,
 )
 from .fetcher import MailFetcher, store_message
+from .forms import ComposeEmailForm
 from .edats import (
     EdatsLookupError,
     create_edats_document,
@@ -30,7 +33,12 @@ from .edats import (
     search_edats_documents,
     subjects_match,
 )
-from .models import Acknowledgement, EmailAttachment, ReceivedEmail
+from .models import Acknowledgement, EmailAttachment, EmailContact, ReceivedEmail
+from .outgoing import (
+    OutgoingEmailError,
+    build_outgoing_message,
+    send_outgoing_email,
+)
 from rules.models import AcknowledgementTemplate
 from printing.models import PrintJob, PrintLog
 
@@ -999,6 +1007,233 @@ class MailInboxViewTests(TestCase):
                 self.assertEqual(response.status_code, 200)
                 self.assertIn("attachment;", response["Content-Disposition"])
                 self.assertEqual(payload, b"evidence")
+
+    def test_compose_page_and_contact_search_are_available_to_operators(self):
+        EmailContact.objects.create(
+            address="records@example.test",
+        )
+        ReceivedEmail.objects.create(
+            imap_folder="INBOX",
+            imap_uidvalidity=333,
+            imap_uid=777,
+            sender="Records Office <records@example.test>",
+        )
+
+        compose = self.client.get(reverse("mails:compose"))
+        suggestions = self.client.get(
+            reverse("mails:email_contact_search"),
+            {"q": "records"},
+        )
+
+        self.assertEqual(compose.status_code, 200)
+        self.assertContains(compose, "Compose email")
+        self.assertContains(compose, "Send email")
+        self.assertEqual(suggestions.status_code, 200)
+        self.assertEqual(
+            suggestions.json()["results"],
+            [
+                {
+                    "address": "records@example.test",
+                    "display_name": "Records Office",
+                }
+            ],
+        )
+
+    @patch("mails.views.send_outgoing_email")
+    def test_compose_post_sends_and_redirects(self, send_email):
+        response = self.client.post(
+            reverse("mails:compose"),
+            {
+                "to": "Recipient Name <recipient@example.test>",
+                "cc": "copy@example.test",
+                "bcc": "hidden@example.test",
+                "subject": "A message",
+                "body": "Hello there.",
+            },
+        )
+
+        self.assertRedirects(response, reverse("mails:compose"))
+        send_email.assert_called_once_with(
+            to_addresses=[("Recipient Name", "recipient@example.test")],
+            cc_addresses=[("", "copy@example.test")],
+            bcc_addresses=[("", "hidden@example.test")],
+            subject="A message",
+            body="Hello there.",
+            attachments=[],
+            user=self.user,
+        )
+
+    def test_contact_search_returns_no_results_for_short_queries(self):
+        EmailContact.objects.create(address="records@example.test")
+        response = self.client.get(
+            reverse("mails:email_contact_search"),
+            {"q": "r"},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"results": []})
+
+
+class OutgoingEmailTests(TestCase):
+    def setUp(self):
+        self.configuration = AppConfiguration.objects.create(
+            imap_email="mailbox@example.test",
+            smtp_app_password_encrypted="configured",
+            office_name="PENRO Aklan",
+        )
+
+    def test_build_outgoing_message_supports_cc_bcc_and_file_attachments(self):
+        attachment = SimpleUploadedFile(
+            "report.txt",
+            b"Report contents",
+            content_type="text/plain",
+        )
+        message, sender, envelope_recipients = build_outgoing_message(
+            self.configuration,
+            to_addresses=[("Primary Recipient", "to@example.test")],
+            cc_addresses=[("", "cc@example.test")],
+            bcc_addresses=[("", "bcc@example.test")],
+            subject="Quarterly report",
+            body="See attached.",
+            attachments=[attachment],
+        )
+
+        self.assertEqual(sender, "mailbox@example.test")
+        self.assertEqual(
+            envelope_recipients,
+            ["to@example.test", "cc@example.test", "bcc@example.test"],
+        )
+        self.assertEqual(message["To"], "Primary Recipient <to@example.test>")
+        self.assertEqual(message["Cc"], "cc@example.test")
+        self.assertIsNone(message.get("Bcc"))
+        attached_parts = list(message.iter_attachments())
+        self.assertEqual(len(attached_parts), 1)
+        self.assertEqual(attached_parts[0].get_filename(), "report.txt")
+        self.assertEqual(attached_parts[0].get_content(), "Report contents")
+
+    def test_send_outgoing_email_uses_gmail_smtp_and_remembers_recipients(self):
+        attachments = [
+            SimpleUploadedFile(
+                "report.txt",
+                b"Report contents",
+                content_type="text/plain",
+            )
+        ]
+        user = get_user_model().objects.create_user(username="composer")
+        with patch.object(
+            AppConfiguration,
+            "get_smtp_app_password",
+            return_value="app-password",
+        ), patch("mails.outgoing.smtplib.SMTP_SSL") as smtp_ssl:
+            smtp = smtp_ssl.return_value.__enter__.return_value
+            smtp.send_message.return_value = {}
+            message_id = send_outgoing_email(
+                to_addresses=[("Recipient", "to@example.test")],
+                cc_addresses=[("", "cc@example.test")],
+                bcc_addresses=[("Hidden", "bcc@example.test")],
+                subject="Quarterly report",
+                body="See attached.",
+                attachments=attachments,
+                user=user,
+            )
+
+        smtp_ssl.assert_called_once()
+        smtp.login.assert_called_once_with("mailbox@example.test", "app-password")
+        smtp.send_message.assert_called_once()
+        sent_message = smtp.send_message.call_args.args[0]
+        self.assertEqual(sent_message["Cc"], "cc@example.test")
+        self.assertIsNone(sent_message.get("Bcc"))
+        self.assertEqual(
+            smtp.send_message.call_args.kwargs["to_addrs"],
+            ["to@example.test", "cc@example.test", "bcc@example.test"],
+        )
+        self.assertEqual(
+            {contact.address for contact in EmailContact.objects.all()},
+            {"to@example.test", "cc@example.test", "bcc@example.test"},
+        )
+        self.assertEqual(
+            AuditLog.objects.get(action="direct_email_sent").object_id,
+            message_id,
+        )
+
+    def test_send_outgoing_email_records_smtp_failures(self):
+        with patch.object(
+            AppConfiguration,
+            "get_smtp_app_password",
+            return_value="app-password",
+        ), patch("mails.outgoing.smtplib.SMTP_SSL") as smtp_ssl:
+            smtp = smtp_ssl.return_value.__enter__.return_value
+            smtp.send_message.side_effect = OSError("SMTP unavailable")
+            with self.assertRaisesMessage(OutgoingEmailError, "SMTP unavailable"):
+                send_outgoing_email(
+                    to_addresses=[("", "to@example.test")],
+                    cc_addresses=[],
+                    bcc_addresses=[],
+                    subject="Quarterly report",
+                    body="See attached.",
+                )
+
+        self.assertFalse(EmailContact.objects.exists())
+        self.assertTrue(
+            WorkerLog.objects.filter(
+                component="smtp",
+                message__contains="SMTP unavailable",
+            ).exists()
+        )
+
+    def test_compose_form_validates_address_lists_and_duplicate_recipients(self):
+        form = ComposeEmailForm(
+            data={
+                "to": "Recipient <to@example.test>",
+                "cc": "copy@example.test",
+                "bcc": "to@example.test",
+                "subject": "Quarterly report",
+                "body": "See attached.",
+            }
+        )
+
+        self.assertFalse(form.is_valid())
+        self.assertIn(
+            "The same address cannot appear in more than one recipient field.",
+            form.non_field_errors(),
+        )
+
+        valid_form = ComposeEmailForm(
+            data={
+                "to": "Recipient <to@example.test>",
+                "cc": "copy@example.test",
+                "bcc": "",
+                "subject": "Quarterly report",
+                "body": "See attached.",
+            }
+        )
+        self.assertTrue(valid_form.is_valid(), valid_form.errors)
+        self.assertEqual(
+            valid_form.cleaned_data["to"],
+            [("Recipient", "to@example.test")],
+        )
+
+    def test_compose_form_accepts_multiple_attachments(self):
+        form = ComposeEmailForm(
+            data={
+                "to": "to@example.test",
+                "cc": "",
+                "bcc": "",
+                "subject": "Quarterly report",
+                "body": "See attached.",
+            },
+            files=MultiValueDict(
+                {
+                    "attachments": [
+                        SimpleUploadedFile("one.txt", b"one"),
+                        SimpleUploadedFile("two.txt", b"two"),
+                    ]
+                }
+            ),
+        )
+
+        self.assertTrue(form.is_valid(), form.errors)
+        self.assertEqual(len(form.cleaned_data["attachments"]), 2)
 
 
 class AcknowledgementTests(TestCase):

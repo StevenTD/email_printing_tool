@@ -131,3 +131,15 @@ class Acknowledgement(models.Model):
 
     def __str__(self):
         return f"Acknowledgement for {self.email_id}"
+
+
+class EmailContact(models.Model):
+    address = models.EmailField(max_length=254, unique=True)
+    display_name = models.CharField(max_length=255, blank=True)
+    last_used_at = models.DateTimeField(auto_now=True, db_index=True)
+
+    class Meta:
+        ordering = ["address"]
+
+    def __str__(self):
+        return self.display_name or self.address

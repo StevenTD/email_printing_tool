@@ -7,6 +7,12 @@ app_name = "mails"
 
 urlpatterns = [
     path("inbox/", views.inbox, name="inbox"),
+    path("compose/", views.compose_email, name="compose"),
+    path(
+        "compose/contacts/",
+        views.email_contact_search,
+        name="email_contact_search",
+    ),
     path("inbox/rows/", views.inbox_rows, name="inbox_rows"),
     path("inbox/bulk-action/", views.bulk_action, name="bulk_action"),
     path("emails/<int:email_id>/", views.email_detail, name="detail"),

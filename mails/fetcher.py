@@ -16,6 +16,7 @@ from core.models import WorkerLog
 from rules.processing import process_incoming_email
 
 from .models import Acknowledgement, EmailAttachment, ReceivedEmail
+from .outgoing import remember_email_contacts
 
 
 logger = logging.getLogger(__name__)
@@ -553,6 +554,7 @@ class MailFetcher:
         message = message_from_bytes(raw_message, policy=default)
         body_text, body_html, _, _ = _extract_message_content(message)
         recipients = _message_header_recipients(message, "To")
+        remember_email_contacts([("", address) for address in recipients])
         Acknowledgement.objects.create(
             email=email,
             source=Acknowledgement.Source.GMAIL,

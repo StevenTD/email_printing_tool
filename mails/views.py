@@ -12,8 +12,9 @@ from django.core import signing
 from django.core.files.storage import default_storage
 from django.core.paginator import Paginator
 from django.db.models import Exists, F, OuterRef, Prefetch, Q
-from django.http import FileResponse, Http404
+from django.http import FileResponse, Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.http import require_POST
 
@@ -44,14 +45,17 @@ from .edats import (
 )
 from .forms import (
     AcknowledgementSendForm,
+    ComposeEmailForm,
     EdatsAcknowledgementSendForm,
     EdatsCreateForm,
 )
 from .models import Acknowledgement, EmailAttachment, ReceivedEmail
+from .outgoing import OutgoingEmailError, search_email_contacts, send_outgoing_email
 from .rendering import build_email_display_document, sanitize_email_html
 
 
 PAGE_SIZE = 25
+MAX_EMAIL_CONTACT_SEARCH_LENGTH = 100
 ACKNOWLEDGEMENT_PREVIEW_SALT = "mails.acknowledgement-preview"
 EDATS_ACKNOWLEDGEMENT_PREVIEW_SALT = "mails.edats-acknowledgement-preview"
 
@@ -147,6 +151,54 @@ def inbox_rows(request):
     )
     _set_reply_indicators(page_obj)
     return render(request, "mails/_inbox_rows.html", {"page_obj": page_obj})
+
+
+@login_required
+def compose_email(request):
+    require_mailprint_operator(request.user)
+    configuration, _ = AppConfiguration.objects.get_or_create(key=1)
+    form = ComposeEmailForm(
+        request.POST if request.method == "POST" else None,
+        request.FILES if request.method == "POST" else None,
+    )
+    if request.method == "POST" and form.is_valid():
+        try:
+            send_outgoing_email(
+                to_addresses=form.cleaned_data["to"],
+                cc_addresses=form.cleaned_data["cc"],
+                bcc_addresses=form.cleaned_data["bcc"],
+                subject=form.cleaned_data["subject"],
+                body=form.cleaned_data["body"],
+                attachments=form.cleaned_data["attachments"],
+                user=request.user,
+            )
+        except OutgoingEmailError as exc:
+            messages.error(request, str(exc))
+        else:
+            messages.success(request, "Email sent successfully.")
+            return redirect("mails:compose")
+
+    return render(
+        request,
+        "mails/compose.html",
+        {
+            "form": form,
+            "email_contact_search_url": reverse("mails:email_contact_search"),
+            "mailprint_configuration": configuration,
+        },
+    )
+
+
+@login_required
+def email_contact_search(request):
+    require_mailprint_operator(request.user)
+    query = request.GET.get("q", "").strip()
+    if len(query) > MAX_EMAIL_CONTACT_SEARCH_LENGTH:
+        return JsonResponse(
+            {"error": "Search text must be 100 characters or fewer."},
+            status=400,
+        )
+    return JsonResponse({"results": search_email_contacts(query)})
 
 
 @login_required

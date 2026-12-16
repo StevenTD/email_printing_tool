@@ -1,6 +1,155 @@
+from email.utils import getaddresses
+
 from django import forms
+from django.core.exceptions import ValidationError
+from django.core.validators import EmailValidator
 
 from rules.models import AcknowledgementTemplate
+
+
+MAX_OUTGOING_ATTACHMENT_BYTES = 17 * 1024 * 1024
+
+
+class MultipleFileInput(forms.ClearableFileInput):
+    allow_multiple_selected = True
+
+
+class MultipleFileField(forms.FileField):
+    widget = MultipleFileInput
+
+    def clean(self, data, initial=None):
+        if isinstance(data, (list, tuple)):
+            return [super().clean(item, initial) for item in data]
+        if not data:
+            return []
+        return [super().clean(data, initial)]
+
+
+class ComposeEmailForm(forms.Form):
+    to = forms.CharField(
+        label="To",
+        widget=forms.TextInput(
+            attrs={
+                "class": "form-control",
+                "autocomplete": "off",
+                "list": "email-contact-suggestions",
+                "placeholder": "name@example.com, another@example.com",
+            }
+        ),
+    )
+    cc = forms.CharField(
+        required=False,
+        label="Cc",
+        widget=forms.TextInput(
+            attrs={
+                "class": "form-control",
+                "autocomplete": "off",
+                "list": "email-contact-suggestions",
+                "placeholder": "Optional",
+            }
+        ),
+    )
+    bcc = forms.CharField(
+        required=False,
+        label="Bcc",
+        widget=forms.TextInput(
+            attrs={
+                "class": "form-control",
+                "autocomplete": "off",
+                "list": "email-contact-suggestions",
+                "placeholder": "Optional",
+            }
+        ),
+    )
+    subject = forms.CharField(
+        max_length=998,
+        widget=forms.TextInput(attrs={"class": "form-control"}),
+    )
+    body = forms.CharField(
+        label="Message",
+        widget=forms.Textarea(
+            attrs={"class": "form-control", "rows": 12, "spellcheck": "true"}
+        ),
+    )
+    attachments = MultipleFileField(
+        required=False,
+        widget=MultipleFileInput(
+            attrs={"class": "form-control", "multiple": True}
+        ),
+        help_text="Attach files up to 17 MiB total per email.",
+    )
+
+    def clean_subject(self):
+        subject = self.cleaned_data["subject"]
+        if "\r" in subject or "\n" in subject:
+            raise ValidationError("Subject must be on a single line.")
+        subject = subject.strip()
+        if not subject:
+            raise ValidationError("Enter a subject.")
+        return subject
+
+    def _clean_address_list(self, field_name):
+        raw_value = self.cleaned_data.get(field_name, "").strip()
+        if "\r" in raw_value or "\n" in raw_value:
+            raise ValidationError("Enter email addresses separated by commas.")
+        parsed_addresses = getaddresses([raw_value]) if raw_value else []
+        addresses = []
+        validator = EmailValidator()
+        for display_name, address in parsed_addresses:
+            address = address.strip()
+            if not address:
+                if display_name.strip():
+                    raise ValidationError("Enter a valid email address.")
+                continue
+            try:
+                validator(address)
+            except ValidationError as exc:
+                raise ValidationError(
+                    f"{address!r} is not a valid email address."
+                ) from exc
+            addresses.append((display_name.strip(), address))
+        if field_name == "to" and not addresses:
+            raise ValidationError("Enter at least one recipient.")
+        unique_addresses = []
+        seen_addresses = set()
+        for display_name, address in addresses:
+            address_key = address.casefold()
+            if address_key not in seen_addresses:
+                seen_addresses.add(address_key)
+                unique_addresses.append((display_name, address))
+        return unique_addresses
+
+    def clean_to(self):
+        return self._clean_address_list("to")
+
+    def clean_cc(self):
+        return self._clean_address_list("cc")
+
+    def clean_bcc(self):
+        return self._clean_address_list("bcc")
+
+    def clean(self):
+        cleaned_data = super().clean()
+        recipients = []
+        for field_name in ("to", "cc", "bcc"):
+            recipients.extend(cleaned_data.get(field_name, []))
+        seen_addresses = set()
+        for _, address in recipients:
+            address_key = address.casefold()
+            if address_key in seen_addresses:
+                raise ValidationError(
+                    "The same address cannot appear in more than one recipient field."
+                )
+            seen_addresses.add(address_key)
+
+        attachments = cleaned_data.get("attachments", [])
+        total_size = sum(attachment.size for attachment in attachments)
+        if total_size > MAX_OUTGOING_ATTACHMENT_BYTES:
+            self.add_error(
+                "attachments",
+                "Attachments must total 17 MiB or less per email.",
+            )
+        return cleaned_data
 
 
 class AcknowledgementSendForm(forms.Form):

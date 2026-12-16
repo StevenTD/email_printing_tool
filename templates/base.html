@@ -20,6 +20,7 @@
           <div class="navbar-nav me-auto">
             <a class="nav-link" href="{% url 'core:dashboard' %}">Dashboard</a>
             <a class="nav-link" href="{% url 'mails:inbox' %}">Inbox</a>
+            <a class="nav-link" href="{% url 'mails:compose' %}">Compose</a>
             {% if mailprint_can_configure %}
               <a class="nav-link" href="{% url 'rules:list' %}">Rules</a>
               <a class="nav-link" href="{% url 'rules:templates' %}">Templates</a>
