@@ -6,8 +6,19 @@ from django.views.decorators.http import require_POST
 from core.access import require_mailprint_admin
 from core.models import AppConfiguration, AuditLog
 
-from .forms import AcknowledgementTemplateForm, FilterRuleForm, schedule_form_for
-from .models import AcknowledgementTemplate, FilterRule
+from .forms import (
+    AcknowledgementTemplateForm,
+    ComposeEmailTemplateForm,
+    EmailFooterSettingForm,
+    FilterRuleForm,
+    schedule_form_for,
+)
+from .models import (
+    AcknowledgementTemplate,
+    ComposeEmailTemplate,
+    EmailFooterSetting,
+    FilterRule,
+)
 
 
 def _require_admin(request):
@@ -141,13 +152,61 @@ def rule_schedule(request):
 @login_required
 def template_list(request):
     _require_admin(request)
+    footer_setting, _ = EmailFooterSetting.objects.get_or_create(pk=1)
+    compose_template, _ = ComposeEmailTemplate.objects.get_or_create(pk=1)
+    footer_form = EmailFooterSettingForm(instance=footer_setting)
+    compose_template_form = ComposeEmailTemplateForm(
+        request.POST if request.method == "POST" else None,
+        instance=compose_template,
+    )
+    if (
+        request.method == "POST"
+        and request.POST.get("settings_section") == "compose_template"
+        and compose_template_form.is_valid()
+    ):
+        saved_template = compose_template_form.save()
+        AuditLog.objects.create(
+            user=request.user,
+            action="compose_template_updated",
+            object_type="ComposeEmailTemplate",
+            object_id="1",
+            details={"enabled": saved_template.enabled},
+        )
+        messages.success(request, "Default compose message template saved.")
+        return redirect("rules:templates")
     return render(
         request,
         "rules/templates.html",
         {
             "templates": AcknowledgementTemplate.objects.all(),
             "configuration": _configuration(),
+            "footer_setting": footer_setting,
+            "footer_form": footer_form,
+            "compose_template_form": compose_template_form,
         },
+    )
+
+
+@login_required
+def footer_settings(request):
+    _require_admin(request)
+    setting, _ = EmailFooterSetting.objects.get_or_create(pk=1)
+    form = EmailFooterSettingForm(request.POST or None, instance=setting)
+    if request.method == "POST" and form.is_valid():
+        footer_setting = form.save()
+        AuditLog.objects.create(
+            user=request.user,
+            action="email_footer_updated",
+            object_type="EmailFooterSetting",
+            object_id="1",
+            details={"enabled": footer_setting.enabled},
+        )
+        messages.success(request, "Outgoing email footer settings saved.")
+        return redirect("rules:templates")
+    return render(
+        request,
+        "rules/footer_form.html",
+        {"form": form},
     )
 
 

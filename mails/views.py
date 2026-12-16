@@ -19,7 +19,7 @@ from django.utils import timezone
 from django.views.decorators.http import require_POST
 
 from core.access import is_mailprint_admin, require_mailprint_operator
-from core.models import AppConfiguration, AuditLog
+from core.models import AppConfiguration, AuditLog, get_user_department
 from printing.conversion import (
     ConversionError,
     convert_attachment_to_pdf,
@@ -43,6 +43,8 @@ from .edats import (
     search_edats_documents,
     subjects_match,
 )
+from .footers import EmailFooterError, render_email_footer_html
+from .compose_templates import render_compose_template
 from .forms import (
     AcknowledgementSendForm,
     ComposeEmailForm,
@@ -52,6 +54,7 @@ from .forms import (
 from .models import Acknowledgement, EmailAttachment, ReceivedEmail
 from .outgoing import OutgoingEmailError, search_email_contacts, send_outgoing_email
 from .rendering import build_email_display_document, sanitize_email_html
+from rules.models import ComposeEmailTemplate
 
 
 PAGE_SIZE = 25
@@ -153,22 +156,89 @@ def inbox_rows(request):
     return render(request, "mails/_inbox_rows.html", {"page_obj": page_obj})
 
 
+def _compose_recipient_name(display_name, address):
+    if display_name:
+        return display_name
+    for contact in search_email_contacts(address):
+        if (
+            contact["address"].casefold() == address.casefold()
+            and contact["display_name"]
+        ):
+            return contact["display_name"]
+    return re.sub(
+        r"[\W_]+",
+        " ",
+        address.split("@", 1)[0],
+        flags=re.UNICODE,
+    ).strip().title()
+
+
+def _join_recipient_names(names):
+    if len(names) < 2:
+        return names[0] if names else ""
+    if len(names) == 2:
+        return " and ".join(names)
+    return f"{', '.join(names[:-1])}, and {names[-1]}"
+
+
 @login_required
 def compose_email(request):
     require_mailprint_operator(request.user)
     configuration, _ = AppConfiguration.objects.get_or_create(key=1)
+    compose_template = ComposeEmailTemplate.objects.filter(
+        pk=1,
+        enabled=True,
+    ).first()
+    compose_template_body = compose_template.body if compose_template else ""
+    office_name = (configuration.office_name or "").strip()
+    compose_template_variables = {
+        "sender": office_name or configuration.imap_email,
+        "sender_email": configuration.imap_email,
+        "office_name": office_name,
+        "department": get_user_department(request.user),
+        "user_department": get_user_department(request.user),
+    }
+    footer_preview_error = ""
+    try:
+        footer_preview_html = render_email_footer_html(configuration, request.user)
+    except EmailFooterError as exc:
+        footer_preview_html = ""
+        footer_preview_error = str(exc)
     form = ComposeEmailForm(
         request.POST if request.method == "POST" else None,
         request.FILES if request.method == "POST" else None,
+        initial={"body": compose_template_body},
     )
     if request.method == "POST" and form.is_valid():
+        recipients = form.cleaned_data["to"]
+        receiver_name = _join_recipient_names(
+            [
+                _compose_recipient_name(display_name, address)
+                for display_name, address in recipients
+            ]
+        )
+        receiver_email = ", ".join(address for _, address in recipients)
+        body_source = form.cleaned_data["body"]
+        if (
+            compose_template
+            and request.POST.get("compose_template_autofill") == "true"
+        ):
+            body_source = compose_template.body
+        body = render_compose_template(
+            body_source,
+            configuration,
+            request.user,
+            receiver_name=receiver_name,
+            receiver_email=receiver_email,
+            subject=form.cleaned_data["subject"],
+        )
         try:
             send_outgoing_email(
                 to_addresses=form.cleaned_data["to"],
                 cc_addresses=form.cleaned_data["cc"],
                 bcc_addresses=form.cleaned_data["bcc"],
                 subject=form.cleaned_data["subject"],
-                body=form.cleaned_data["body"],
+                body=body,
                 attachments=form.cleaned_data["attachments"],
                 user=request.user,
             )
@@ -185,6 +255,10 @@ def compose_email(request):
             "form": form,
             "email_contact_search_url": reverse("mails:email_contact_search"),
             "mailprint_configuration": configuration,
+            "footer_preview_html": footer_preview_html,
+            "footer_preview_error": footer_preview_error,
+            "compose_template_body": compose_template_body,
+            "compose_template_variables": compose_template_variables,
         },
     )
 

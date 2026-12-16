@@ -13,6 +13,7 @@ from django.utils import timezone
 
 from core.models import AppConfiguration, AuditLog, WorkerLog
 from .forms import MAX_OUTGOING_ATTACHMENT_BYTES
+from .footers import EmailFooterError, apply_email_footer
 from .models import EmailContact, ReceivedEmail
 
 
@@ -29,6 +30,7 @@ def build_outgoing_message(
     subject,
     body,
     attachments=(),
+    user=None,
 ):
     sender_address = parseaddr(configuration.imap_email)[1]
     if not sender_address:
@@ -51,7 +53,10 @@ def build_outgoing_message(
     message["Subject"] = subject
     message["Date"] = formatdate(localtime=True)
     message["Message-ID"] = make_msgid(domain="mailprint.local")
+    body, body_html = apply_email_footer(body, None, configuration, user)
     message.set_content(body, charset="utf-8")
+    if body_html is not None:
+        message.add_alternative(body_html, subtype="html", charset="utf-8")
 
     for uploaded_file in attachments:
         filename = PurePosixPath(
@@ -127,8 +132,9 @@ def send_outgoing_email(
             subject=subject,
             body=body,
             attachments=attachments,
+            user=user,
         )
-    except (OSError, UnicodeError, ValueError) as exc:
+    except (EmailFooterError, OSError, UnicodeError, ValueError) as exc:
         raise OutgoingEmailError(f"Could not prepare email for sending: {exc}") from exc
     try:
         app_password = configuration.get_smtp_app_password()

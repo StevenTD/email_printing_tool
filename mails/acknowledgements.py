@@ -16,6 +16,7 @@ from core.models import AppConfiguration, AuditLog, WorkerLog, get_user_departme
 from rules.models import AcknowledgementTemplate
 
 from .models import Acknowledgement, ReceivedEmail
+from .footers import EmailFooterError, apply_email_footer
 from .outgoing import remember_email_contacts
 
 
@@ -197,10 +198,19 @@ def build_reply_message(
     message["Message-ID"] = make_msgid(domain="mailprint.local")
     message["In-Reply-To"] = parent_message_id
     message["References"] = " ".join(references)
+    html_body = (
+        render_acknowledgement_html(html_body_template, variables)
+        if html_body_template
+        else None
+    )
+    try:
+        body, html_body = apply_email_footer(body, html_body, configuration, user)
+    except EmailFooterError as exc:
+        raise AcknowledgementError(str(exc)) from exc
     message.set_content(body, charset="utf-8")
-    if html_body_template:
+    if html_body is not None:
         message.add_alternative(
-            render_acknowledgement_html(html_body_template, variables),
+            html_body,
             subtype="html",
             charset="utf-8",
         )
@@ -290,7 +300,7 @@ def send_acknowledgement(
                 body=body,
                 body_html=(
                     message.get_body(preferencelist=("html",)).get_content()
-                    if html_body_template
+                    if message.is_multipart()
                     else ""
                 ),
                 template_name=template.name,

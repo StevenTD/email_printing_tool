@@ -86,3 +86,47 @@ class AcknowledgementTemplate(models.Model):
 
     def __str__(self):
         return self.name
+
+
+class EmailFooterSetting(models.Model):
+    key = models.PositiveSmallIntegerField(
+        primary_key=True,
+        default=1,
+        editable=False,
+    )
+    enabled = models.BooleanField(default=False)
+    body_html = models.TextField(blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "email footer setting"
+        verbose_name_plural = "email footer settings"
+
+    def save(self, *args, **kwargs):
+        self.key = 1
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return "Outgoing email footer"
+
+
+class ComposeEmailTemplate(models.Model):
+    key = models.PositiveSmallIntegerField(
+        primary_key=True,
+        default=1,
+        editable=False,
+    )
+    enabled = models.BooleanField(default=True)
+    body = models.TextField(blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "default compose email template"
+        verbose_name_plural = "default compose email templates"
+
+    def save(self, *args, **kwargs):
+        self.key = 1
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return "Default compose email template"

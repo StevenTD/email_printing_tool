@@ -39,7 +39,11 @@ from .outgoing import (
     build_outgoing_message,
     send_outgoing_email,
 )
-from rules.models import AcknowledgementTemplate
+from rules.models import (
+    AcknowledgementTemplate,
+    ComposeEmailTemplate,
+    EmailFooterSetting,
+)
 from printing.models import PrintJob, PrintLog
 
 
@@ -1039,6 +1043,107 @@ class MailInboxViewTests(TestCase):
             ],
         )
 
+    def test_compose_live_preview_renders_the_enabled_footer(self):
+        AppConfiguration.objects.create(
+            key=1,
+            imap_email="mailbox@example.test",
+            office_name="PENRO Aklan",
+        )
+        EmailFooterSetting.objects.create(
+            enabled=True,
+            body_html="<p>Regards, {office_name} - {user_name}</p>",
+        )
+
+        response = self.client.get(reverse("mails:compose"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Live email preview")
+        self.assertContains(response, "Footer included")
+        self.assertIn(
+            "<p>Regards, PENRO Aklan - operator</p>",
+            response.context["footer_preview_html"],
+        )
+        self.assertIn(
+            "{receiver_name}",
+            response.context["compose_template_body"],
+        )
+
+    @patch("mails.views.send_outgoing_email")
+    def test_compose_send_renders_default_message_placeholders(self, send_email):
+        AppConfiguration.objects.create(
+            key=1,
+            imap_email="mailbox@example.test",
+            office_name="PENRO Aklan",
+        )
+        ComposeEmailTemplate.objects.filter(pk=1).update(
+            enabled=True,
+            body=(
+                "Good day, {receiver_name}! About {subject} for {receiver_email}. "
+                "Sent by {sender} from {department}."
+            ),
+        )
+        UserProfile.objects.create(user=self.user, department="Records Unit")
+
+        response = self.client.post(
+            reverse("mails:compose"),
+            {
+                "to": (
+                    "Juan Dela Cruz <juan@example.test>, "
+                    "Maria Santos <maria@example.test>"
+                ),
+                "cc": "",
+                "bcc": "",
+                "subject": "Quarterly report",
+                "body": (
+                    "Good day, {receiver_name}! About {subject} for {receiver_email}. "
+                    "Sent by {sender} from {department}."
+                ),
+            },
+        )
+
+        self.assertEqual(response.status_code, 302)
+        send_email.assert_called_once()
+        self.assertEqual(
+            send_email.call_args.kwargs["body"],
+            (
+                "Good day, Juan Dela Cruz and Maria Santos! About Quarterly report "
+                "for juan@example.test, maria@example.test. "
+                "Sent by PENRO Aklan from Records Unit."
+            ),
+        )
+
+    @patch("mails.views.send_outgoing_email")
+    def test_compose_autofill_uses_saved_recipient_display_name(self, send_email):
+        AppConfiguration.objects.create(
+            key=1,
+            imap_email="mailbox@example.test",
+            office_name="PENRO Aklan",
+        )
+        ComposeEmailTemplate.objects.filter(pk=1).update(
+            enabled=True,
+            body="Good day, {receiver_name}! About {subject}.",
+        )
+        EmailContact.objects.create(
+            address="juan@example.test",
+            display_name="Juan Dela Cruz",
+        )
+
+        response = self.client.post(
+            reverse("mails:compose"),
+            {
+                "to": "juan@example.test",
+                "subject": "Quarterly report",
+                "body": "Good day, Juan! About Quarterly report.",
+                "compose_template_autofill": "true",
+            },
+        )
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(
+            send_email.call_args.kwargs["body"],
+            "Good day, Juan Dela Cruz! About Quarterly report.",
+        )
+
     @patch("mails.views.send_outgoing_email")
     def test_compose_post_sends_and_redirects(self, send_email):
         response = self.client.post(
@@ -1110,6 +1215,30 @@ class OutgoingEmailTests(TestCase):
         self.assertEqual(len(attached_parts), 1)
         self.assertEqual(attached_parts[0].get_filename(), "report.txt")
         self.assertEqual(attached_parts[0].get_content(), "Report contents")
+
+    def test_build_outgoing_message_adds_enabled_html_footer_and_plain_text(self):
+        EmailFooterSetting.objects.create(
+            enabled=True,
+            body_html="<p>Regards, {office_name}</p>",
+        )
+
+        message, _, _ = build_outgoing_message(
+            self.configuration,
+            to_addresses=[("", "to@example.test")],
+            cc_addresses=[],
+            bcc_addresses=[],
+            subject="Quarterly report",
+            body="See attached.",
+        )
+
+        text_part = message.get_body(preferencelist=("plain",))
+        self.assertIn(
+            "See attached.\n\nRegards, PENRO Aklan",
+            text_part.get_content(),
+        )
+        html_part = message.get_body(preferencelist=("html",))
+        self.assertIsNotNone(html_part)
+        self.assertIn("Regards, PENRO Aklan", html_part.get_content())
 
     def test_send_outgoing_email_uses_gmail_smtp_and_remembers_recipients(self):
         attachments = [
@@ -1213,6 +1342,39 @@ class OutgoingEmailTests(TestCase):
             [("Recipient", "to@example.test")],
         )
 
+        multi_recipient_form = ComposeEmailForm(
+            data={
+                "to": "First Recipient <first@example.test>, second@example.test",
+                "cc": "Copy One <copy-one@example.test>, copy-two@example.test",
+                "bcc": "Hidden One <hidden-one@example.test>, hidden-two@example.test",
+                "subject": "Quarterly report",
+                "body": "See attached.",
+            }
+        )
+        self.assertTrue(multi_recipient_form.is_valid(), multi_recipient_form.errors)
+        self.assertEqual(
+            multi_recipient_form.cleaned_data["to"],
+            [
+                ("First Recipient", "first@example.test"),
+                ("", "second@example.test"),
+            ],
+        )
+        self.assertEqual(len(multi_recipient_form.cleaned_data["cc"]), 2)
+        self.assertEqual(len(multi_recipient_form.cleaned_data["bcc"]), 2)
+
+        message, _, envelope_recipients = build_outgoing_message(
+            self.configuration,
+            to_addresses=multi_recipient_form.cleaned_data["to"],
+            cc_addresses=multi_recipient_form.cleaned_data["cc"],
+            bcc_addresses=multi_recipient_form.cleaned_data["bcc"],
+            subject="Quarterly report",
+            body="See attached.",
+        )
+        self.assertIn("second@example.test", str(message["To"]))
+        self.assertIn("copy-two@example.test", str(message["Cc"]))
+        self.assertIsNone(message.get("Bcc"))
+        self.assertEqual(len(envelope_recipients), 6)
+
     def test_compose_form_accepts_multiple_attachments(self):
         form = ComposeEmailForm(
             data={
@@ -1286,6 +1448,24 @@ class AcknowledgementTests(TestCase):
             "<root@example.test> <received-ack@example.test>",
         )
         self.assertIn("Hello Sender Name, received Quarterly report for Main Office.", body)
+
+    def test_acknowledgement_appends_footer_to_html_and_plain_text(self):
+        EmailFooterSetting.objects.create(
+            enabled=True,
+            body_html="<p>Regards, {office_name}</p>",
+        )
+
+        message, _, body = build_reply_message(
+            self.email,
+            self.template,
+            self.configuration,
+            html_body_template="<p>Hello {sender_name}</p>",
+        )
+
+        self.assertIn("Regards, Main Office", body)
+        html_part = message.get_body(preferencelist=("html",))
+        self.assertIn("Hello Sender Name", html_part.get_content())
+        self.assertIn("Regards, Main Office", html_part.get_content())
 
     def test_reply_all_includes_original_to_and_cc_but_not_mailbox_or_bcc(self):
         self.email.to_recipients = [

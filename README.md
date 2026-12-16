@@ -150,6 +150,13 @@ IMAP and SMTP. SMTP uses Gmail SSL on port 465. Failed sends are retained in the
 email acknowledgement history and worker error log. Automated tests mock SMTP
 and do not send real email.
 
+MailPrint Admin users can manage an optional HTML footer from the Templates page.
+It is OFF by default and, when enabled, is appended to composed emails and
+acknowledgement replies (including EDATS acknowledgements), not incoming email or
+PDFs. Supported footer variables are `{office_name}`, `{sender_email}`,
+`{user_name}`, and `{user_department}`. The HTML footer is sanitized before
+sending and a plain-text equivalent is included for text-only email clients.
+
 ### Compose email
 
 Operators can choose **Compose** in the navigation to send an email from the
@@ -158,8 +165,18 @@ plain-text message bodies, and attachments up to 17 MiB total per message.
 Recipient suggestions search addresses used in MailPrint's sent acknowledgements
 and messages composed here. Addresses from existing sent acknowledgements are
 imported when the contact-history migration is applied. Gmail SMTP delivery
-uses the same encrypted account credentials as acknowledgement replies. Apply
-pending database migrations with `python manage.py migrate` when upgrading.
+uses the same encrypted account credentials as acknowledgement replies. The
+live message preview reflects the configured footer before sending.
+
+The Templates page manages the default compose body, which is enabled with a
+sample message after migration. Supported placeholders include `{sender}`,
+`{sender_email}`, `{receiver_name}`, `{receiver_email}`, `{subject}`, and
+`{department}` (also `{office_name}` and `{user_department}`). Recipient
+placeholders include all To addresses; entered or saved display names are
+preferred, with address names used as fallbacks. The body and preview update as
+the subject and recipients change. Editing the body manually stops automatic
+overwrites, and placeholder values are still resolved when the email is sent.
+Apply pending database migrations with `python manage.py migrate` when upgrading.
 
 ### EDATS tracking acknowledgements
 

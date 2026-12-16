@@ -45,7 +45,7 @@ class ComposeEmailForm(forms.Form):
                 "class": "form-control",
                 "autocomplete": "off",
                 "list": "email-contact-suggestions",
-                "placeholder": "Optional",
+                "placeholder": "name@example.com, another@example.com",
             }
         ),
     )
@@ -57,7 +57,7 @@ class ComposeEmailForm(forms.Form):
                 "class": "form-control",
                 "autocomplete": "off",
                 "list": "email-contact-suggestions",
-                "placeholder": "Optional",
+                "placeholder": "name@example.com, another@example.com",
             }
         ),
     )

@@ -13,6 +13,7 @@ urlpatterns = [
     path("rules/schedule/", views.rule_schedule, name="schedule"),
     path("templates/", views.template_list, name="templates"),
     path("templates/new/", views.template_create, name="template_create"),
+    path("templates/footer/", views.footer_settings, name="footer_settings"),
     path(
         "templates/<int:template_id>/edit/",
         views.template_edit,

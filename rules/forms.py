@@ -8,8 +8,15 @@ from mails.acknowledgements import (
     validate_acknowledgement_html_template,
     validate_acknowledgement_template,
 )
+from mails.footers import EmailFooterError, validate_email_footer_html
+from mails.compose_templates import ComposeTemplateError, validate_compose_template
 
-from .models import AcknowledgementTemplate, FilterRule
+from .models import (
+    AcknowledgementTemplate,
+    ComposeEmailTemplate,
+    EmailFooterSetting,
+    FilterRule,
+)
 from printing.models import PrinterProfile
 
 
@@ -286,3 +293,69 @@ class AcknowledgementTemplateForm(forms.ModelForm):
                 template.save()
                 self.save_m2m()
         return template
+
+
+class EmailFooterSettingForm(forms.ModelForm):
+    class Meta:
+        model = EmailFooterSetting
+        fields = ["enabled", "body_html"]
+        widgets = {
+            "body_html": forms.Textarea(attrs={"rows": 18}),
+        }
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["body_html"].label = "HTML footer"
+        self.fields["body_html"].help_text = (
+            "This footer is added to outgoing compose and acknowledgement emails. "
+            "Supported variables: {office_name}, {sender_email}, {user_name}, and "
+            "{user_department}. Inline styles work best in email clients."
+        )
+        for field in self.fields.values():
+            if isinstance(field.widget, forms.CheckboxInput):
+                field.widget.attrs["class"] = "form-check-input"
+            elif isinstance(field.widget, forms.Textarea):
+                field.widget.attrs["class"] = "form-control font-monospace"
+
+    def clean_body_html(self):
+        body_html = self.cleaned_data["body_html"]
+        try:
+            validate_email_footer_html(body_html)
+        except EmailFooterError as exc:
+            raise forms.ValidationError(str(exc)) from exc
+        return body_html
+
+    def clean(self):
+        cleaned_data = super().clean()
+        if cleaned_data.get("enabled") and not cleaned_data.get("body_html", "").strip():
+            self.add_error("body_html", "Enter an HTML footer before enabling it.")
+        return cleaned_data
+
+
+class ComposeEmailTemplateForm(forms.ModelForm):
+    class Meta:
+        model = ComposeEmailTemplate
+        fields = ["enabled", "body"]
+        widgets = {
+            "body": forms.Textarea(attrs={"rows": 12}),
+        }
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["body"].label = "Default message body"
+        self.fields["body"].help_text = (
+            "This body is prefilled when Compose opens. Supported variables: "
+            "{sender}, {sender_email}, {office_name}, {receiver_name}, "
+            "{receiver_email}, {subject}, {department}, and {user_department}. "
+            "Receiver variables include every To recipient; names are joined with 'and'."
+        )
+        self.fields["body"].widget.attrs["class"] = "form-control font-monospace"
+        self.fields["enabled"].widget.attrs["class"] = "form-check-input"
+
+    def clean_body(self):
+        body = self.cleaned_data["body"]
+        try:
+            validate_compose_template(body)
+        except ComposeTemplateError as exc:
+            raise forms.ValidationError(str(exc)) from exc
+        return body

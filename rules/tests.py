@@ -10,9 +10,19 @@ from core.access import OPERATOR_GROUP_NAME
 from mails.models import EmailAttachment, ReceivedEmail
 from printing.models import PrintJob, PrinterProfile
 
-from .forms import AcknowledgementTemplateForm, FilterRuleForm
+from .forms import (
+    AcknowledgementTemplateForm,
+    ComposeEmailTemplateForm,
+    EmailFooterSettingForm,
+    FilterRuleForm,
+)
 from .matching import find_matching_rule, rule_matches
-from .models import AcknowledgementTemplate, FilterRule
+from .models import (
+    AcknowledgementTemplate,
+    ComposeEmailTemplate,
+    EmailFooterSetting,
+    FilterRule,
+)
 from .processing import is_within_auto_print_schedule, process_incoming_email
 
 
@@ -224,10 +234,13 @@ class AcknowledgementTemplateTests(TestCase):
 
         self.assertEqual(page.status_code, 200)
         self.assertContains(page, "Automatic acknowledgement after printing")
+        self.assertContains(page, "Save footer settings")
+        self.assertContains(page, 'name="body_html"')
         self.assertEqual(enabled.status_code, 302)
         self.assertTrue(
             AppConfiguration.objects.get(key=1).auto_acknowledge_after_print
         )
+        self.assertContains(page, "Outgoing email footer")
 
         blocked_delete = self.client.post(
             reverse("rules:template_delete", args=[template.pk])
@@ -247,6 +260,115 @@ class AcknowledgementTemplateTests(TestCase):
         response = self.client.get(reverse("rules:templates"))
 
         self.assertEqual(response.status_code, 403)
+
+
+class EmailFooterSettingsTests(TestCase):
+    def test_footer_form_requires_html_when_enabled_and_validates_variables(self):
+        empty_form = EmailFooterSettingForm(
+            data={"enabled": "on", "body_html": ""},
+            instance=EmailFooterSetting(),
+        )
+        unsupported_form = EmailFooterSettingForm(
+            data={"enabled": "on", "body_html": "<p>{unknown}</p>"},
+            instance=EmailFooterSetting(),
+        )
+
+        self.assertFalse(empty_form.is_valid())
+        self.assertIn("Enter an HTML footer", str(empty_form.errors))
+        self.assertFalse(unsupported_form.is_valid())
+        self.assertIn("Unsupported email footer variable", str(unsupported_form.errors))
+
+    def test_admin_can_save_footer_and_operator_cannot_manage_it(self):
+        admin = get_user_model().objects.create_user(
+            username="footer-admin",
+            password="test-pass",
+            is_staff=True,
+        )
+        self.client.force_login(admin)
+        response = self.client.post(
+            reverse("rules:footer_settings"),
+            {"enabled": "on", "body_html": "<p>Regards, {office_name}</p>"},
+        )
+
+        self.assertRedirects(response, reverse("rules:templates"))
+        setting = EmailFooterSetting.objects.get(pk=1)
+        self.assertTrue(setting.enabled)
+        self.assertEqual(setting.body_html, "<p>Regards, {office_name}</p>")
+
+        operator = get_user_model().objects.create_user(
+            username="footer-operator",
+            password="test-pass",
+        )
+        group, _ = Group.objects.get_or_create(name=OPERATOR_GROUP_NAME)
+        operator.groups.add(group)
+        self.client.force_login(operator)
+
+        self.assertEqual(
+            self.client.get(reverse("rules:footer_settings")).status_code,
+            403,
+        )
+
+
+class ComposeEmailTemplateTests(TestCase):
+    def test_default_template_is_seeded_and_available_in_templates_page(self):
+        template = ComposeEmailTemplate.objects.get(pk=1)
+
+        self.assertTrue(template.enabled)
+        self.assertIn("{receiver_name}", template.body)
+        self.assertIn("{subject}", template.body)
+        self.assertIn("{department}", template.body)
+
+        admin = get_user_model().objects.create_user(
+            username="compose-admin",
+            password="test-pass",
+            is_staff=True,
+        )
+        self.client.force_login(admin)
+        response = self.client.get(reverse("rules:templates"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Default compose message")
+        self.assertContains(response, 'name="settings_section"')
+        self.assertContains(response, "receiver_email")
+
+    def test_compose_template_form_accepts_known_and_rejects_unknown_variables(self):
+        valid_form = ComposeEmailTemplateForm(
+            data={
+                "enabled": "on",
+                "body": "Hello {receiver_name}, about {subject} from {sender}.",
+            },
+            instance=ComposeEmailTemplate(),
+        )
+        invalid_form = ComposeEmailTemplateForm(
+            data={"enabled": "on", "body": "Hello {unknown}."},
+            instance=ComposeEmailTemplate(),
+        )
+
+        self.assertTrue(valid_form.is_valid(), valid_form.errors)
+        self.assertFalse(invalid_form.is_valid())
+        self.assertIn("Unsupported compose template variable", str(invalid_form.errors))
+
+    def test_admin_can_update_default_compose_template(self):
+        admin = get_user_model().objects.create_user(
+            username="compose-admin",
+            password="test-pass",
+            is_staff=True,
+        )
+        self.client.force_login(admin)
+
+        response = self.client.post(
+            reverse("rules:templates"),
+            {
+                "settings_section": "compose_template",
+                "enabled": "on",
+                "body": "Good day, {receiver_name}! {subject}",
+            },
+        )
+
+        self.assertRedirects(response, reverse("rules:templates"))
+        template = ComposeEmailTemplate.objects.get(pk=1)
+        self.assertTrue(template.enabled)
+        self.assertEqual(template.body, "Good day, {receiver_name}! {subject}")
 
 
 class AutoPrintPolicyTests(TestCase):
