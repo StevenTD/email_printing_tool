@@ -61,3 +61,52 @@ class EdatsAcknowledgementSendForm(AcknowledgementSendForm):
             default_template = templates.first()
             if default_template:
                 self.initial["template"] = default_template
+
+
+class EdatsCreateForm(forms.Form):
+    subject = forms.CharField(
+        max_length=1000,
+        label="Subject",
+        widget=forms.TextInput(attrs={"class": "form-control"}),
+    )
+    sender = forms.CharField(
+        max_length=255,
+        label="Sender",
+        widget=forms.TextInput(attrs={"class": "form-control"}),
+    )
+    document_category = forms.ChoiceField(
+        choices=(("general", "General"), ("frontline", "Frontline")),
+        label="Document category",
+        widget=forms.Select(attrs={"class": "form-select"}),
+    )
+    classification = forms.ChoiceField(
+        required=True,
+        label="Classification",
+        widget=forms.Select(attrs={"class": "form-select"}),
+    )
+    assigned_departments = forms.MultipleChoiceField(
+        required=False,
+        label="Department routing / assigned departments",
+        widget=forms.CheckboxSelectMultiple(
+            attrs={"class": "form-check-input"},
+        ),
+    )
+    is_urgent = forms.BooleanField(
+        required=False,
+        label="Mark as urgent",
+        widget=forms.CheckboxInput(attrs={"class": "form-check-input"}),
+    )
+
+    def __init__(
+        self,
+        *args,
+        classification_choices=(),
+        department_choices=(),
+        **kwargs,
+    ):
+        super().__init__(*args, **kwargs)
+        self.fields["classification"].choices = [
+            ("", "Select a classification"),
+            *classification_choices,
+        ]
+        self.fields["assigned_departments"].choices = department_choices

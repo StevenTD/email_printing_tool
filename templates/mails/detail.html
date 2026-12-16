@@ -134,6 +134,11 @@
       <a class="btn btn-outline-success email-action-button" href="{% url 'mails:edats_acknowledgement' email.pk %}">
         Send EDATS acknowledgement
       </a>
+      {% if not email.edats_tracking_number %}
+        <a class="btn btn-outline-success email-action-button" href="{% url 'mails:edats_create' email.pk %}">
+          Create EDATS tracking
+        </a>
+      {% endif %}
       <form method="get" action="{% url 'mails:client_print_email' email.pk %}" class="email-action-form" target="_blank" rel="noopener">
         <button class="btn btn-outline-primary email-action-button" type="submit">Print email on this device</button>
         {% if has_sent_replies %}

@@ -24,7 +24,9 @@ from .acknowledgements import (
 from .fetcher import MailFetcher, store_message
 from .edats import (
     EdatsLookupError,
+    create_edats_document,
     fetch_edats_document,
+    fetch_edats_create_options,
     search_edats_documents,
     subjects_match,
 )
@@ -1452,6 +1454,80 @@ class EdatsAcknowledgementTests(TestCase):
                 fetch_edats_document("P.AKLAN2026-10184")
 
     @override_settings(
+        EDATS_API_BASE_URL="https://tracking.example.test/api/e_dats",
+        EDATS_API_TOKEN="test-token",
+    )
+    def test_create_options_use_token_auth_for_classifications_and_departments(self):
+        responses = [
+            BytesIO(
+                json.dumps([{"id": 3, "name": "Urgent", "days": 1}]).encode()
+            ),
+            BytesIO(
+                json.dumps(
+                    [
+                        {
+                            "id": 7,
+                            "name": "Records Unit",
+                            "office": {"name": "PENRO Aklan"},
+                        }
+                    ]
+                ).encode()
+            ),
+        ]
+        with patch("mails.edats.urlopen", side_effect=responses) as urlopen_mock:
+            options = fetch_edats_create_options()
+
+        self.assertEqual(options["classification_choices"], [("3", "Urgent")])
+        self.assertEqual(
+            options["department_choices"],
+            [("7", "Records Unit (PENRO Aklan)")],
+        )
+        self.assertEqual(urlopen_mock.call_count, 2)
+        requests = [call.args[0] for call in urlopen_mock.call_args_list]
+        self.assertTrue(requests[0].full_url.endswith("/classification"))
+        self.assertTrue(requests[1].full_url.endswith("/api/penro/department"))
+        self.assertTrue(
+            all(
+                request.get_header("Authorization") == "Token test-token"
+                for request in requests
+            )
+        )
+
+    @override_settings(
+        EDATS_API_BASE_URL="https://tracking.example.test/api/e_dats",
+        EDATS_API_TOKEN="test-token",
+    )
+    def test_create_document_posts_json_with_token_auth(self):
+        response_body = json.dumps(
+            {"tracking_number": "P.AKLAN2026-10185", "sender": "Edited sender"}
+        ).encode()
+        payload = {
+            "subject": "Quarterly report",
+            "sender": "Edited sender",
+            "document_type": "incoming",
+            "document_category": "general",
+            "classification": 3,
+            "assigned_departments": [7],
+            "is_urgent": True,
+        }
+        with patch(
+            "mails.edats.urlopen",
+            return_value=BytesIO(response_body),
+        ) as urlopen_mock:
+            document = create_edats_document(payload)
+
+        request = urlopen_mock.call_args.args[0]
+        self.assertEqual(
+            request.full_url,
+            "https://tracking.example.test/api/e_dats/document",
+        )
+        self.assertEqual(request.get_method(), "POST")
+        self.assertEqual(request.get_header("Authorization"), "Token test-token")
+        self.assertEqual(request.get_header("Content-type"), "application/json")
+        self.assertEqual(json.loads(request.data), payload)
+        self.assertEqual(document["tracking_number"], "P.AKLAN2026-10185")
+
+    @override_settings(
         EDATS_API_TOKEN="test-token",
         EDATS_DOCUMENT_SEARCH_URL=(
             "https://irs.penroaklan.com.ph/api/e_dats/document-paginated"
@@ -1573,10 +1649,101 @@ class EdatsAcknowledgementTests(TestCase):
         response = self.client.get(reverse("mails:detail", args=[self.email.pk]))
 
         self.assertContains(response, "Send EDATS acknowledgement")
+        self.assertContains(response, "Create EDATS tracking")
         self.assertContains(
             response,
             reverse("mails:edats_acknowledgement", args=[self.email.pk]),
         )
+
+    @patch("mails.views.fetch_edats_create_options")
+    def test_create_edats_page_prefills_email_and_shows_dynamic_options(
+        self,
+        fetch_options,
+    ):
+        fetch_options.return_value = {
+            "classification_choices": [("3", "Urgent")],
+            "department_choices": [("7", "Records Unit")],
+        }
+
+        response = self.client.get(
+            reverse("mails:edats_create", args=[self.email.pk]),
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context["form"]["subject"].value(), self.email.subject)
+        self.assertEqual(response.context["form"]["sender"].value(), self.email.sender)
+        self.assertContains(response, "Incoming")
+        self.assertContains(response, "Urgent")
+        self.assertContains(response, "Records Unit")
+
+    @patch("mails.views.create_edats_document")
+    @patch("mails.views.fetch_edats_create_options")
+    def test_create_edats_posts_fields_and_links_returned_tracking_number(
+        self,
+        fetch_options,
+        create_document,
+    ):
+        fetch_options.return_value = {
+            "classification_choices": [("3", "Urgent")],
+            "department_choices": [("7", "Records Unit"), ("8", "Field Office")],
+        }
+        create_document.return_value = {
+            "tracking_number": "P.AKLAN2026-10185",
+            "sender": "Edited sender",
+        }
+
+        response = self.client.post(
+            reverse("mails:edats_create", args=[self.email.pk]),
+            {
+                "subject": "Edited subject",
+                "sender": "Edited sender",
+                "document_category": "frontline",
+                "classification": "3",
+                "assigned_departments": ["7", "8"],
+                "is_urgent": "on",
+            },
+        )
+
+        self.assertRedirects(response, reverse("mails:detail", args=[self.email.pk]))
+        create_document.assert_called_once_with(
+            {
+                "subject": "Edited subject",
+                "sender": "Edited sender",
+                "document_type": "incoming",
+                "document_category": "frontline",
+                "classification": 3,
+                "assigned_departments": [7, 8],
+                "is_urgent": True,
+            }
+        )
+        self.email.refresh_from_db()
+        self.assertEqual(self.email.edats_tracking_number, "P.AKLAN2026-10185")
+        self.assertEqual(self.email.edats_sender_name, "Edited sender")
+        log = AuditLog.objects.get(action="email_edats_document_created")
+        self.assertEqual(log.object_id, str(self.email.pk))
+        self.assertEqual(
+            log.details["assigned_departments"],
+            [7, 8],
+        )
+
+    @patch("mails.views.fetch_edats_create_options")
+    def test_create_edats_does_not_create_duplicate_for_linked_email(
+        self,
+        fetch_options,
+    ):
+        self.email.edats_tracking_number = "P.AKLAN2026-10184"
+        self.email.save(update_fields=["edats_tracking_number"])
+
+        response = self.client.get(
+            reverse("mails:edats_create", args=[self.email.pk]),
+        )
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(
+            response["Location"],
+            reverse("mails:detail", args=[self.email.pk]),
+        )
+        fetch_options.assert_not_called()
 
     @patch("mails.views.search_edats_documents")
     def test_search_page_displays_results_and_selection_prefills_number(self, search):

@@ -25,6 +25,11 @@ urlpatterns = [
         views.edats_acknowledgement_compose,
         name="edats_acknowledgement",
     ),
+    path(
+        "emails/<int:email_id>/edats-create/",
+        views.edats_create,
+        name="edats_create",
+    ),
     path("emails/<int:email_id>/actions/<str:action>/", views.email_action, name="action"),
     path(
         "attachments/<int:attachment_id>/download/",

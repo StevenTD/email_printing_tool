@@ -1,0 +1,76 @@
+{% extends "base.html" %}
+
+{% block title %}Create EDATS tracking · MailPrint{% endblock %}
+
+{% block content %}
+<div class="mx-auto" style="max-width: 900px">
+  <div class="mb-3">
+    <a href="{% url 'mails:detail' email.pk %}" class="link-secondary text-decoration-none">← Back to email</a>
+    <h1 class="h2 mt-2 mb-1">Create EDATS tracking</h1>
+    <div class="text-body-secondary">{{ email.subject|default:"(no subject)" }}</div>
+  </div>
+
+  <form method="post" class="card shadow-sm">
+    {% csrf_token %}
+    <div class="card-body">
+      {% if options_error %}
+        <div class="alert alert-danger" role="alert">
+          Could not load the EDATS form options: {{ options_error }}
+        </div>
+      {% endif %}
+
+      <div class="mb-3">
+        <label class="form-label" for="edats-document-type">Document type</label>
+        <input class="form-control" id="edats-document-type" value="Incoming" readonly>
+        <div class="form-text">New email tracking records are created as incoming documents.</div>
+      </div>
+
+      {% for field in form %}
+        {% if field.name != "assigned_departments" and field.name != "is_urgent" %}
+          <div class="mb-3">
+            <label class="form-label" for="{{ field.id_for_label }}">{{ field.label }}</label>
+            {{ field }}
+            {% if field.name == "document_category" %}
+              <div class="form-text">Categories are the values supported by EDATS: General or Frontline.</div>
+            {% endif %}
+            {% for error in field.errors %}<div class="text-danger small">{{ error }}</div>{% endfor %}
+          </div>
+        {% endif %}
+      {% endfor %}
+
+      <fieldset class="mb-3">
+        <legend class="form-label">{{ form.assigned_departments.label }}</legend>
+        {% if form.assigned_departments %}
+          <div class="row row-cols-1 row-cols-md-2 g-2">
+            {% for checkbox in form.assigned_departments %}
+              <div class="col">
+                <div class="form-check">
+                  {{ checkbox.tag }}
+                  <label class="form-check-label" for="{{ checkbox.id_for_label }}">{{ checkbox.choice_label }}</label>
+                </div>
+              </div>
+            {% empty %}
+              <div class="col text-body-secondary">No departments are available.</div>
+            {% endfor %}
+          </div>
+        {% endif %}
+        {% for error in form.assigned_departments.errors %}<div class="text-danger small">{{ error }}</div>{% endfor %}
+      </fieldset>
+
+      <div class="form-check mb-3">
+        {{ form.is_urgent }}
+        <label class="form-check-label" for="{{ form.is_urgent.id_for_label }}">{{ form.is_urgent.label }}</label>
+      </div>
+      {% for error in form.is_urgent.errors %}<div class="text-danger small">{{ error }}</div>{% endfor %}
+
+      {% if form.non_field_errors %}
+        <div class="alert alert-danger" role="alert">{{ form.non_field_errors }}</div>
+      {% endif %}
+    </div>
+    <div class="card-footer bg-white d-flex justify-content-end gap-2">
+      <a class="btn btn-outline-secondary" href="{% url 'mails:detail' email.pk %}">Cancel</a>
+      <button class="btn btn-success" type="submit" {% if options_error %}disabled{% endif %}>Create EDATS tracking</button>
+    </div>
+  </form>
+</div>
+{% endblock %}

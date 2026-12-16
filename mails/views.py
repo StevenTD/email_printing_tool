@@ -36,11 +36,17 @@ from .acknowledgements import (
 from .edats import (
     EdatsLookupError,
     build_public_tracking_url,
+    create_edats_document,
+    fetch_edats_create_options,
     fetch_edats_document,
     search_edats_documents,
     subjects_match,
 )
-from .forms import AcknowledgementSendForm, EdatsAcknowledgementSendForm
+from .forms import (
+    AcknowledgementSendForm,
+    EdatsAcknowledgementSendForm,
+    EdatsCreateForm,
+)
 from .models import Acknowledgement, EmailAttachment, ReceivedEmail
 from .rendering import build_email_display_document, sanitize_email_html
 
@@ -441,6 +447,111 @@ def _edats_search_page_url(search_query, page, tracking_number=""):
     if tracking_number:
         params["tracking_number"] = tracking_number
     return f"?{urlencode(params)}"
+
+
+@login_required
+def edats_create(request, email_id):
+    require_mailprint_operator(request.user)
+    email = get_object_or_404(ReceivedEmail, pk=email_id)
+    if email.edats_tracking_number:
+        messages.info(
+            request,
+            f"This email is already linked to EDATS tracking "
+            f"{email.edats_tracking_number}.",
+        )
+        return redirect("mails:detail", email_id=email.pk)
+
+    options = {
+        "classification_choices": [],
+        "department_choices": [],
+    }
+    options_error = ""
+    try:
+        options = fetch_edats_create_options()
+    except EdatsLookupError as exc:
+        options_error = str(exc)
+        messages.error(request, options_error)
+
+    form = EdatsCreateForm(
+        request.POST if request.method == "POST" else None,
+        initial={
+            "subject": email.subject,
+            "sender": email.sender,
+            "document_category": "general",
+        },
+        **options,
+    )
+    if request.method == "POST":
+        if options_error:
+            messages.error(
+                request,
+                "Could not load EDATS classifications and departments. "
+                "Please try again before creating the tracking record.",
+            )
+        elif form.is_valid():
+            cleaned_data = form.cleaned_data
+            payload = {
+                "subject": cleaned_data["subject"],
+                "sender": cleaned_data["sender"],
+                "document_type": "incoming",
+                "document_category": cleaned_data["document_category"],
+                "classification": int(cleaned_data["classification"]),
+                "assigned_departments": [
+                    int(department_id)
+                    for department_id in cleaned_data["assigned_departments"]
+                ],
+                "is_urgent": cleaned_data["is_urgent"],
+            }
+            try:
+                document = create_edats_document(payload)
+                tracking_number = document["tracking_number"].strip()
+                sender_name = document.get("sender") or cleaned_data["sender"]
+                if not isinstance(sender_name, str) or not sender_name.strip():
+                    raise EdatsLookupError(
+                        "EDATS created the record but returned no sender name."
+                    )
+            except EdatsLookupError as exc:
+                messages.error(request, str(exc))
+            else:
+                email.edats_tracking_number = tracking_number
+                email.edats_sender_name = sender_name.strip()
+                email.save(
+                    update_fields=[
+                        "edats_tracking_number",
+                        "edats_sender_name",
+                    ]
+                )
+                AuditLog.objects.create(
+                    user=request.user,
+                    action="email_edats_document_created",
+                    object_type="ReceivedEmail",
+                    object_id=str(email.pk),
+                    details={
+                        "tracking_number": tracking_number,
+                        "subject": cleaned_data["subject"],
+                        "sender": sender_name.strip(),
+                        "document_type": "incoming",
+                        "document_category": cleaned_data["document_category"],
+                        "classification": payload["classification"],
+                        "assigned_departments": payload["assigned_departments"],
+                        "is_urgent": cleaned_data["is_urgent"],
+                    },
+                )
+                messages.success(
+                    request,
+                    f"Created EDATS tracking record {tracking_number}.",
+                )
+                return redirect("mails:detail", email_id=email.pk)
+
+    return render(
+        request,
+        "mails/edats_create.html",
+        {
+            "email": email,
+            "form": form,
+            "options_error": options_error,
+        },
+    )
 
 
 @login_required

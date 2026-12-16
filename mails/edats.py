@@ -10,10 +10,133 @@ from django.utils.dateparse import parse_datetime
 
 
 EDATS_SEARCH_PAGE_SIZE = 5
+EDATS_API_MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 
 
 class EdatsLookupError(Exception):
     pass
+
+
+def _validated_edats_api_base():
+    base_url = settings.EDATS_API_BASE_URL.rstrip("/")
+    parsed_url = urlsplit(base_url)
+    if (
+        parsed_url.scheme != "https"
+        or not parsed_url.netloc
+        or parsed_url.username
+        or parsed_url.password
+        or parsed_url.query
+        or parsed_url.fragment
+    ):
+        raise EdatsLookupError("EDATS_API_BASE_URL must be a valid HTTPS URL.")
+    return base_url, parsed_url
+
+
+def _edats_api_request(url, *, method="GET", data=None):
+    token = settings.EDATS_API_TOKEN.strip()
+    if not token:
+        raise EdatsLookupError("EDATS_API_TOKEN is not configured in the .env file.")
+
+    headers = {
+        "Authorization": f"Token {token}",
+        "Accept": "application/json",
+        "User-Agent": "MailPrint EDATS integration",
+    }
+    request_data = None
+    if data is not None:
+        headers["Content-Type"] = "application/json"
+        request_data = json.dumps(data).encode("utf-8")
+    request = Request(url, data=request_data, headers=headers, method=method)
+    try:
+        with urlopen(request, timeout=15) as response:
+            response_body = response.read(EDATS_API_MAX_RESPONSE_BYTES + 1)
+            if len(response_body) > EDATS_API_MAX_RESPONSE_BYTES:
+                raise EdatsLookupError("EDATS returned an unexpectedly large response.")
+    except HTTPError as exc:
+        detail = exc.read(1000).decode("utf-8", errors="replace").strip()
+        if exc.code in (401, 403):
+            raise EdatsLookupError(
+                "EDATS rejected the configured token or the account cannot access this data."
+            ) from exc
+        message = f"EDATS request failed with HTTP {exc.code}."
+        if detail:
+            try:
+                detail_data = json.loads(detail)
+            except json.JSONDecodeError:
+                pass
+            else:
+                detail = json.dumps(detail_data, ensure_ascii=False)
+            message = f"{message} {detail[:1000]}"
+        raise EdatsLookupError(message) from exc
+    except (TimeoutError, URLError, OSError) as exc:
+        raise EdatsLookupError(f"Could not connect to EDATS: {exc}") from exc
+
+    try:
+        return json.loads(response_body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise EdatsLookupError("EDATS returned an invalid JSON response.") from exc
+
+
+def _edats_choice_list(data, label):
+    if isinstance(data, dict):
+        data = data.get("results")
+    if not isinstance(data, list):
+        raise EdatsLookupError(f"EDATS returned an invalid {label} list.")
+
+    choices = []
+    for item in data:
+        if not isinstance(item, dict):
+            raise EdatsLookupError(f"EDATS returned an invalid {label} entry.")
+        identifier = item.get("id")
+        name = item.get("name")
+        identifier_text = str(identifier).strip()
+        if (
+            isinstance(identifier, bool)
+            or not isinstance(identifier, (int, str))
+            or not identifier_text.isdecimal()
+            or not isinstance(name, str)
+            or not name.strip()
+        ):
+            raise EdatsLookupError(f"EDATS returned an invalid {label} entry.")
+        choice_label = name.strip()
+        if label == "department":
+            office = item.get("office")
+            office_name = office.get("name") if isinstance(office, dict) else ""
+            if isinstance(office_name, str) and office_name.strip():
+                choice_label = f"{choice_label} ({office_name.strip()})"
+        choices.append((identifier_text, choice_label))
+    return choices
+
+
+def fetch_edats_create_options():
+    base_url, parsed_url = _validated_edats_api_base()
+    classification_data = _edats_api_request(f"{base_url}/classification")
+    department_url = f"{parsed_url.scheme}://{parsed_url.netloc}/api/penro/department"
+    department_data = _edats_api_request(department_url)
+    return {
+        "classification_choices": _edats_choice_list(
+            classification_data,
+            "classification",
+        ),
+        "department_choices": _edats_choice_list(department_data, "department"),
+    }
+
+
+def create_edats_document(data):
+    base_url, _ = _validated_edats_api_base()
+    document = _edats_api_request(
+        f"{base_url}/document",
+        method="POST",
+        data=data,
+    )
+    if not isinstance(document, dict):
+        raise EdatsLookupError("EDATS returned an unexpected document response.")
+    tracking_number = document.get("tracking_number")
+    if not isinstance(tracking_number, str) or not tracking_number.strip():
+        raise EdatsLookupError(
+            "EDATS created a response without a tracking number."
+        )
+    return document
 
 
 def build_public_tracking_url(tracking_number, sender_name):
@@ -42,17 +165,7 @@ def fetch_edats_document(tracking_number):
     if not token:
         raise EdatsLookupError("EDATS_API_TOKEN is not configured in the .env file.")
 
-    base_url = settings.EDATS_API_BASE_URL
-    parsed_url = urlsplit(base_url)
-    if (
-        parsed_url.scheme != "https"
-        or not parsed_url.netloc
-        or parsed_url.username
-        or parsed_url.password
-        or parsed_url.query
-        or parsed_url.fragment
-    ):
-        raise EdatsLookupError("EDATS_API_BASE_URL must be a valid HTTPS URL.")
+    base_url, _ = _validated_edats_api_base()
 
     endpoint = f"{base_url}/document/tracking/{quote(tracking_number, safe='')}"
     request = Request(

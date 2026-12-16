@@ -155,10 +155,17 @@ and do not send real email.
 On an email detail page, choose **Send EDATS acknowledgement** to look up an
 existing EDATS tracking number, compare its subject with the email, save the
 link to that email, preview the HTML acknowledgement, and send it as a reply in
-the original Gmail thread. MailPrint only reads EDATS documents; it does not
-create or modify records in the EDATS backend. A subject difference is shown as
-a warning, but does not prevent linking or sending; review both subjects before
-continuing.
+the original Gmail thread. A subject difference is shown as a warning, but does
+not prevent linking or sending; review both subjects before continuing.
+
+To create a new tracking record from an email, choose **Create EDATS tracking**
+on its detail page. The form starts with the email subject and sender, fixes the
+document type to Incoming, and loads classifications and assigned departments
+from the EDATS API. Document categories use EDATS's General and Frontline
+choices. The operator can edit the subject and sender, select departments,
+choose a classification, and mark the document urgent. On successful creation,
+MailPrint links the returned tracking number to the email to help prevent
+duplicate creation.
 
 Configure the backend credentials in `.env`:
 
@@ -169,10 +176,11 @@ EDATS_DOCUMENT_SEARCH_URL=https://irs.penroaklan.com.ph/api/e_dats/document-pagi
 EDATS_PUBLIC_TRACKING_URL=https://tracking.penroaklan.com.ph
 ```
 
-The token must belong to an EDATS user allowed to view the relevant documents.
-Keep `.env` private and restart MailPrint after changing it. MailPrint calls the
-token-authenticated `document/tracking/<tracking_number>` endpoint and uses the
-EDATS document's sender to build the public tracking link.
+The token must belong to an EDATS user allowed to view and create documents and
+access classification and department lists. Keep `.env` private and restart
+MailPrint after changing it. MailPrint uses token-authenticated EDATS endpoints
+to look up, create, and link tracking records, and uses the EDATS document's
+sender to build the public tracking link.
 The EDATS acknowledgement page can also search documents by subject, sender, or
 tracking number. Search results are fetched five at a time and display the
 sender, receiver fields, and creation date before a tracking number is selected.
