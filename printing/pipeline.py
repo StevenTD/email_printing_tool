@@ -170,19 +170,6 @@ def _print_job_files(job, email, configuration, printer_name, dry_run):
     profile = PrinterProfile.objects.filter(printer_name=printer_name).first()
     with tempfile.TemporaryDirectory(prefix=f"mailprint-{job.pk}-") as temporary_directory:
         temporary_path = Path(temporary_directory)
-        if job.print_email_body:
-            try:
-                body_pdf = render_email_to_pdf(
-                    email,
-                    include_replies=job.print_replies,
-                    user=job.requested_by,
-                )
-                email.body_pdf_file.save("body.pdf", ContentFile(body_pdf), save=True)
-                outputs.append(("Email body.pdf", Path(email.body_pdf_file.path)))
-            except Exception as exc:
-                _record_file_result(job, email, "Email body.pdf", printer_name, PrintLog.Result.FAILURE, str(exc))
-                failures.append(str(exc))
-
         if job.print_attachments:
             for index, attachment in enumerate(email.attachments.all(), start=1):
                 if not attachment.printable:
@@ -215,6 +202,26 @@ def _print_job_files(job, email, configuration, printer_name, dry_run):
                         str(exc),
                     )
                     failures.append(str(exc))
+
+        if job.print_email_body:
+            try:
+                body_pdf = render_email_to_pdf(
+                    email,
+                    include_replies=job.print_replies,
+                    user=job.requested_by,
+                )
+                email.body_pdf_file.save("body.pdf", ContentFile(body_pdf), save=True)
+                outputs.append(("Email body.pdf", Path(email.body_pdf_file.path)))
+            except Exception as exc:
+                _record_file_result(
+                    job,
+                    email,
+                    "Email body.pdf",
+                    printer_name,
+                    PrintLog.Result.FAILURE,
+                    str(exc),
+                )
+                failures.append(str(exc))
 
         if dry_run:
             configured_output_directory = config("MAILPRINT_DRY_RUN_DIR", default="").strip()

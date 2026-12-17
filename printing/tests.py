@@ -383,6 +383,9 @@ class PrintPipelineTests(TestCase):
             [event[0] for event in events],
             ["send", "wait", "send"],
         )
+        send_events = [event for event in events if event[0] == "send"]
+        self.assertTrue(send_events[0][1].startswith("report-"))
+        self.assertTrue(send_events[1][1].startswith("body-"))
         self.assertEqual(events[1], ("wait", "Test printer"))
 
     def test_wait_for_printer_queue_checks_until_jobs_are_gone(self):
