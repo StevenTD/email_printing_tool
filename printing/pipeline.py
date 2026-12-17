@@ -171,7 +171,10 @@ def _print_job_files(job, email, configuration, printer_name, dry_run):
     with tempfile.TemporaryDirectory(prefix=f"mailprint-{job.pk}-") as temporary_directory:
         temporary_path = Path(temporary_directory)
         if job.print_attachments:
-            for index, attachment in enumerate(email.attachments.all(), start=1):
+            current_attachments = email.attachments.filter(
+                acknowledgement__isnull=True,
+            )
+            for index, attachment in enumerate(current_attachments, start=1):
                 if not attachment.printable:
                     _record_file_result(
                         job,

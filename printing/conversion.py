@@ -84,7 +84,9 @@ def build_email_html(email, *, include_replies=False):
         attachments = [
             f"{attachment.filename} ({attachment.size_bytes:,} bytes; "
             f"{'printable' if attachment.printable else 'not printable'})"
-            for attachment in email.attachments.all()
+            for attachment in email.attachments.filter(
+                acknowledgement__isnull=True,
+            )
         ]
     if attachments:
         metadata.append(("Attachments", "\n".join(attachments)))

@@ -13,7 +13,7 @@ from django.core.exceptions import PermissionDenied
 from django.core import signing
 from django.core.files.storage import default_storage
 from django.core.paginator import Paginator
-from django.db.models import Exists, F, OuterRef, Prefetch, Q
+from django.db.models import Exists, F, OuterRef, Q
 from django.http import FileResponse, Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -385,7 +385,9 @@ def _compose_email(request, *, email=None, mode="new"):
     elif is_forward:
         initial["subject"] = _prefixed_subject(email.subject, "Fwd")
         body_suffix = _forwarded_message(email)
-        original_attachments = list(email.attachments.all())
+        original_attachments = list(
+            email.attachments.filter(acknowledgement__isnull=True)
+        )
         forwarded_attachments = [
             attachment for attachment in original_attachments if attachment.file
         ]
@@ -531,41 +533,99 @@ def email_contact_search(request):
 def email_detail(request, email_id):
     require_mailprint_operator(request.user)
     email = get_object_or_404(
-        ReceivedEmail.objects.prefetch_related(
+        ReceivedEmail.objects.select_related("conversation_root").prefetch_related(
             "attachments",
             "print_logs",
-            Prefetch(
-                "acknowledgements",
-                queryset=Acknowledgement.objects.order_by(
-                    F("sent_at").asc(nulls_last=True),
-                    "pk",
-                ),
-            ),
         ),
         pk=email_id,
     )
-    replies = list(email.acknowledgements.all())
+    conversation_root = email.conversation_root or email
+    conversation_email_ids = list(
+        ReceivedEmail.objects.filter(
+            Q(pk=conversation_root.pk)
+            | Q(conversation_root_id=conversation_root.pk)
+        ).values_list("pk", flat=True)
+    )
+    replies = list(
+        Acknowledgement.objects.filter(
+            email_id__in=conversation_email_ids,
+        )
+        .prefetch_related("attachments")
+        .order_by(F("sent_at").asc(nulls_last=True), "pk")
+    )
+    historical_attachment_replies = []
     for reply in replies:
         reply.safe_body_html = sanitize_email_html(reply.body_html)
+        reply.available_attachments = [
+            attachment
+            for attachment in reply.attachments.all()
+            if attachment.file
+        ]
+        if reply.available_attachments:
+            historical_attachment_replies.append(
+                {
+                    "sender": reply.sender,
+                    "subject": reply.subject,
+                    "sent_at": reply.sent_at,
+                    "source_label": "Sent reply",
+                    "available_attachments": reply.available_attachments,
+                }
+            )
+    earlier_received_messages = (
+        ReceivedEmail.objects.filter(
+            Q(pk=conversation_root.pk)
+            | Q(conversation_root_id=conversation_root.pk)
+        )
+        .exclude(pk=email.pk)
+        .prefetch_related("attachments")
+        .order_by("date_received", "pk")
+    )
+    for earlier_message in earlier_received_messages:
+        available_attachments = [
+            attachment
+            for attachment in earlier_message.attachments.all()
+            if attachment.acknowledgement_id is None and attachment.file
+        ]
+        if available_attachments:
+            historical_attachment_replies.append(
+                {
+                    "sender": earlier_message.sender,
+                    "subject": earlier_message.subject,
+                    "sent_at": earlier_message.date_received,
+                    "source_label": "Earlier received message",
+                    "available_attachments": available_attachments,
+                }
+            )
+    historical_attachment_replies.sort(
+        key=lambda entry: entry["sent_at"].timestamp()
+        if entry["sent_at"]
+        else float("-inf")
+    )
 
     return render(
         request,
         "mails/detail.html",
         {
             "email": email,
+            "conversation_replies": replies,
             "email_body_srcdoc": build_email_display_document(
                 email.body_html,
                 email.body_text,
                 raw_email_file=email.raw_email_file,
             ),
-            "has_sent_replies": any(
-                reply.status == Acknowledgement.Status.SENT
-                for reply in replies
-            ),
-            "has_printable_attachments": any(
-                attachment.printable and attachment.file
+            "has_sent_replies": email.acknowledgements.filter(
+                status=Acknowledgement.Status.SENT,
+            ).exists(),
+            "current_attachments": [
+                attachment
                 for attachment in email.attachments.all()
-            ),
+                if attachment.acknowledgement_id is None
+            ],
+            "historical_attachment_replies": historical_attachment_replies,
+            "has_printable_attachments": email.attachments.filter(
+                acknowledgement__isnull=True,
+                printable=True,
+            ).exclude(file="").exists(),
             "edats_tracking_url": (
                 build_public_tracking_url(
                     email.edats_tracking_number,
@@ -1214,7 +1274,10 @@ def _apply_email_action(request, email, action):
         return None
 
     if action == "print_attachments":
-        if not email.attachments.filter(printable=True).exclude(file="").exists():
+        if not email.attachments.filter(
+            acknowledgement__isnull=True,
+            printable=True,
+        ).exclude(file="").exists():
             return "This email has no saved printable attachments."
         try:
             create_print_job(

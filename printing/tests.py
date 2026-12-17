@@ -382,6 +382,25 @@ class PrintPipelineTests(TestCase):
                     ContentFile(b"%PDF-1.7 attachment"),
                     save=True,
                 )
+                previous_reply = Acknowledgement.objects.create(
+                    email=email,
+                    recipient="recipient@example.test",
+                    body="Previous reply",
+                    status=Acknowledgement.Status.SENT,
+                    source=Acknowledgement.Source.GMAIL,
+                )
+                previous_attachment = EmailAttachment.objects.create(
+                    email=email,
+                    acknowledgement=previous_reply,
+                    filename="previous-report.pdf",
+                    content_type="application/pdf",
+                    printable=True,
+                )
+                previous_attachment.file.save(
+                    "previous-report.pdf",
+                    ContentFile(b"%PDF-1.7 previous reply"),
+                    save=True,
+                )
                 job = PrintJob.objects.create(
                     email=email,
                     print_email_body=True,

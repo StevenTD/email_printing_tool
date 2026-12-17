@@ -27,7 +27,7 @@ def rule_matches(rule, email):
 
     if rule.attachment_type:
         expected_type = rule.attachment_type.strip().casefold()
-        attachments = email.attachments.all()
+        attachments = email.attachments.filter(acknowledgement__isnull=True)
         if not any(_attachment_matches(attachment, expected_type) for attachment in attachments):
             return False
     return True

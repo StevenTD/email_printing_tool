@@ -106,7 +106,13 @@ replies to stored emails. Change **IMAP sent folder** in the application
 configuration if your Gmail account uses a different folder name. `run_worker`
 prints and flushes progress while connecting, authenticating, and scanning each
 folder. It checks Sent-folder headers in batches of 50 and downloads full
-messages only for replies matching stored emails.
+messages only for replies matching stored emails. Attachments on those replies
+are saved under their reply and shown separately from the current email's
+attachments; they can be downloaded or printed individually but are never
+included in automatic printing for the current email. Newly synced incoming
+messages with matching `In-Reply-To` or `References` headers are grouped into
+the same conversation. Existing messages are not retroactively linked or
+rescanned for attachments.
 
 ## Filtering rules and auto-print (Stage 5)
 

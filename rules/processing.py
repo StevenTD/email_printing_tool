@@ -37,7 +37,10 @@ def process_incoming_email(email, *, now=None):
         rule
         and action == FilterRule.Action.PRINT
         and rule.print_attachments
-        and email.attachments.filter(printable=True).exists()
+        and email.attachments.filter(
+            acknowledgement__isnull=True,
+            printable=True,
+        ).exists()
     )
     if not configuration.auto_print_enabled and not printable_attachment_rule:
         _set_status(email, ReceivedEmail.Status.HELD)

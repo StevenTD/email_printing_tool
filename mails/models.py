@@ -19,6 +19,13 @@ class ReceivedEmail(models.Model):
     imap_folder = models.CharField(max_length=255, default="INBOX")
     imap_uidvalidity = models.PositiveBigIntegerField(default=0)
     imap_uid = models.PositiveBigIntegerField()
+    conversation_root = models.ForeignKey(
+        "self",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="conversation_messages",
+    )
     sender = models.CharField(max_length=998, blank=True, db_index=True)
     recipients = models.JSONField(default=list, blank=True)
     to_recipients = models.JSONField(default=list, blank=True)
@@ -64,6 +71,13 @@ class ReceivedEmail(models.Model):
 class EmailAttachment(models.Model):
     email = models.ForeignKey(
         ReceivedEmail,
+        on_delete=models.CASCADE,
+        related_name="attachments",
+    )
+    acknowledgement = models.ForeignKey(
+        "Acknowledgement",
+        null=True,
+        blank=True,
         on_delete=models.CASCADE,
         related_name="attachments",
     )

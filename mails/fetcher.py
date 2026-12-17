@@ -178,6 +178,7 @@ def store_message(raw_message, *, folder, uid, uidvalidity, max_attachment_bytes
         imap_folder=folder,
         imap_uidvalidity=uidvalidity,
         imap_uid=uid,
+        conversation_root=_conversation_root(message, folder),
         sender=str(message.get("From", "")),
         recipients=_message_recipients(message),
         to_recipients=_message_header_recipients(message, "To"),
@@ -244,6 +245,42 @@ def store_message(raw_message, *, folder, uid, uidvalidity, max_attachment_bytes
     for warning in warnings:
         _log(WorkerLog.Level.WARNING, warning, email=email)
     return email, True
+
+
+def _referenced_message_ids(message):
+    message_ids = []
+    for header in ("In-Reply-To", "References"):
+        for value in message.get_all(header, []):
+            message_ids.extend(reversed(MESSAGE_ID_PATTERN.findall(str(value))))
+    return dict.fromkeys(message_ids)
+
+
+def _find_parent_email(message, folder):
+    for parent_message_id in _referenced_message_ids(message):
+        email = ReceivedEmail.objects.filter(
+            imap_folder=folder,
+            message_id__iexact=parent_message_id,
+        ).first()
+        if email is not None:
+            return email
+        reply = (
+            Acknowledgement.objects.filter(
+                email__imap_folder=folder,
+                message_id__iexact=parent_message_id,
+            )
+            .select_related("email")
+            .first()
+        )
+        if reply is not None:
+            return reply.email
+    return None
+
+
+def _conversation_root(message, folder):
+    parent_email = _find_parent_email(message, folder)
+    if parent_email is None:
+        return None
+    return parent_email.conversation_root or parent_email
 
 
 def _find_existing_email(folder, uid, uidvalidity, message_id):
@@ -531,18 +568,7 @@ class MailFetcher:
             )
             return False
 
-        parent_message_ids = []
-        for header in ("In-Reply-To", "References"):
-            for value in message.get_all(header, []):
-                parent_message_ids.extend(reversed(MESSAGE_ID_PATTERN.findall(str(value))))
-        email = None
-        for parent_message_id in dict.fromkeys(parent_message_ids):
-            email = ReceivedEmail.objects.filter(
-                imap_folder=self.configuration.imap_folder,
-                message_id__iexact=parent_message_id,
-            ).first()
-            if email is not None:
-                break
+        email = _find_parent_email(message, self.configuration.imap_folder)
         if email is None or email.acknowledgements.filter(message_id=message_id).exists():
             return False
 
@@ -552,21 +578,61 @@ class MailFetcher:
         )
         raw_message = self._fetch_raw_message(connection, uid)
         message = message_from_bytes(raw_message, policy=default)
-        body_text, body_html, _, _ = _extract_message_content(message)
+        body_text, body_html, parsed_attachments, warnings = _extract_message_content(message)
         recipients = _message_header_recipients(message, "To")
         remember_email_contacts([("", address) for address in recipients])
-        Acknowledgement.objects.create(
-            email=email,
-            source=Acknowledgement.Source.GMAIL,
-            recipient=", ".join(recipients) or "Unknown recipient",
-            sender=str(message.get("From", "")),
-            subject=str(message.get("Subject", "")),
-            body=body_text or body_html,
-            body_html=body_html,
-            message_id=message_id,
-            status=Acknowledgement.Status.SENT,
-            sent_at=_message_datetime(message),
-        )
+        stored_files = []
+        try:
+            with transaction.atomic():
+                acknowledgement = Acknowledgement.objects.create(
+                    email=email,
+                    source=Acknowledgement.Source.GMAIL,
+                    recipient=", ".join(recipients) or "Unknown recipient",
+                    sender=str(message.get("From", "")),
+                    subject=str(message.get("Subject", "")),
+                    body=body_text or body_html,
+                    body_html=body_html,
+                    message_id=message_id,
+                    status=Acknowledgement.Status.SENT,
+                    sent_at=_message_datetime(message),
+                )
+                for item in parsed_attachments:
+                    payload = item["payload"]
+                    attachment = EmailAttachment(
+                        email=email,
+                        acknowledgement=acknowledgement,
+                        filename=item["filename"],
+                        content_type=item["content_type"],
+                        size_bytes=len(payload),
+                        printable=_is_printable(
+                            item["filename"],
+                            item["content_type"],
+                        ),
+                    )
+                    if len(payload) > self.max_attachment_bytes:
+                        attachment.conversion_error = (
+                            "Attachment exceeds the configured "
+                            f"{self.max_attachment_bytes}-byte limit."
+                        )
+                    elif not payload:
+                        attachment.conversion_error = (
+                            "Attachment payload is empty or could not be decoded."
+                        )
+                    else:
+                        attachment.file.save(
+                            item["filename"],
+                            ContentFile(payload),
+                            save=False,
+                        )
+                        stored_files.append(attachment.file.name)
+                    attachment.save()
+        except Exception:
+            for name in stored_files:
+                default_storage.delete(name)
+            raise
+
+        for warning in warnings:
+            _log(WorkerLog.Level.WARNING, warning, email=email)
         email.acknowledged = True
         email.acknowledged_at = _message_datetime(message) or timezone.now()
         email.save(update_fields=["acknowledged", "acknowledged_at"])

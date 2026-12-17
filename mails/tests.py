@@ -52,9 +52,15 @@ def make_raw_message(
     attachment_filename="report.pdf",
     cc=None,
     bcc=None,
+    in_reply_to=None,
+    references=None,
 ):
     message = EmailMessage()
     message["Message-ID"] = message_id
+    if in_reply_to:
+        message["In-Reply-To"] = in_reply_to
+    if references:
+        message["References"] = references
     message["From"] = "Sender <sender@example.test>"
     message["To"] = "recipient@example.test"
     if cc:
@@ -96,6 +102,33 @@ class ReceivedEmailUniquenessTests(TestCase):
 
 
 class MailStorageTests(TestCase):
+    def test_links_received_reply_to_known_conversation_root(self):
+        root = ReceivedEmail.objects.create(
+            message_id="<root@example.test>",
+            imap_folder="INBOX",
+            imap_uidvalidity=987,
+            imap_uid=76,
+        )
+        raw_message = make_raw_message(
+            message_id="<reply@example.test>",
+            in_reply_to="<root@example.test>",
+            references="<root@example.test>",
+        )
+
+        with tempfile.TemporaryDirectory() as media_root:
+            with override_settings(MEDIA_ROOT=media_root):
+                reply, created = store_message(
+                    raw_message,
+                    folder="INBOX",
+                    uid=77,
+                    uidvalidity=987,
+                    max_attachment_bytes=1024,
+                )
+
+        self.assertTrue(created)
+        self.assertEqual(reply.conversation_root_id, root.pk)
+        self.assertEqual(reply.attachments.count(), 1)
+
     def test_stores_email_and_attachments_and_deduplicates(self):
         raw_message = make_raw_message()
         with tempfile.TemporaryDirectory() as media_root:
@@ -300,6 +333,12 @@ class MailFetcherTests(TestCase):
             "<html><body><p><strong>I have received your email.</strong></p></body></html>",
             subtype="html",
         )
+        reply.add_attachment(
+            b"%PDF-1.7 previous reply attachment",
+            maintype="application",
+            subtype="pdf",
+            filename="previous-reply.pdf",
+        )
         raw_reply = reply.as_bytes()
         unrelated = EmailMessage()
         unrelated["Message-ID"] = "<unrelated@example.test>"
@@ -349,23 +388,30 @@ class MailFetcherTests(TestCase):
             imap_folder="INBOX",
         )
         status_messages = []
-        with patch.object(
-            AppConfiguration,
-            "get_imap_app_password",
-            return_value="app-password",
+        with tempfile.TemporaryDirectory() as media_root, override_settings(
+            MEDIA_ROOT=media_root
         ):
-            summary = MailFetcher(
-                configuration,
-                connection_factory=lambda *args, **kwargs: fake_imap,
-                status_callback=status_messages.append,
-            ).fetch_messages()
-            second_summary = MailFetcher(
-                configuration,
-                connection_factory=lambda *args, **kwargs: fake_imap,
-            ).fetch_messages()
+            with patch.object(
+                AppConfiguration,
+                "get_imap_app_password",
+                return_value="app-password",
+            ):
+                summary = MailFetcher(
+                    configuration,
+                    connection_factory=lambda *args, **kwargs: fake_imap,
+                    status_callback=status_messages.append,
+                ).fetch_messages()
+                second_summary = MailFetcher(
+                    configuration,
+                    connection_factory=lambda *args, **kwargs: fake_imap,
+                ).fetch_messages()
 
-        email.refresh_from_db()
-        imported_reply = email.acknowledgements.get()
+            email.refresh_from_db()
+            imported_reply = email.acknowledgements.get()
+            saved_attachment = imported_reply.attachments.get()
+            with saved_attachment.file.open("rb") as source:
+                self.assertEqual(source.read(), b"%PDF-1.7 previous reply attachment")
+
         configuration.refresh_from_db()
         self.assertEqual(summary.replies, 1)
         self.assertEqual(imported_reply.source, Acknowledgement.Source.GMAIL)
@@ -377,6 +423,9 @@ class MailFetcherTests(TestCase):
         self.assertEqual(configuration.imap_sent_last_uid, 91)
         self.assertEqual(second_summary.replies, 0)
         self.assertEqual(email.acknowledgements.count(), 1)
+        self.assertEqual(email.attachments.count(), 1)
+        self.assertEqual(saved_attachment.filename, "previous-reply.pdf")
+        self.assertEqual(saved_attachment.acknowledgement_id, imported_reply.pk)
         self.assertIn(
             ('"[Gmail]/Sent Mail"', "SEARCH", None, "ALL"),
             fake_imap.calls,
@@ -1297,6 +1346,81 @@ class MailInboxViewTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "Reply all")
         self.assertContains(response, "Forward")
+
+    def test_detail_separates_current_and_previous_reply_attachments(self):
+        reply = Acknowledgement.objects.create(
+            email=self.email,
+            recipient="sender@example.test",
+            body="Earlier reply",
+            status=Acknowledgement.Status.SENT,
+            source=Acknowledgement.Source.GMAIL,
+        )
+        earlier_message = ReceivedEmail.objects.create(
+            message_id="<earlier-received@example.test>",
+            imap_folder="INBOX",
+            imap_uidvalidity=333,
+            imap_uid=502,
+            conversation_root=self.email,
+            sender="Earlier sender <earlier@example.test>",
+            subject="Earlier conversation message",
+        )
+        with tempfile.TemporaryDirectory() as media_root:
+            with override_settings(MEDIA_ROOT=media_root):
+                current = EmailAttachment.objects.create(
+                    email=self.email,
+                    filename="current.pdf",
+                    content_type="application/pdf",
+                    printable=True,
+                )
+                current.file.save("current.pdf", ContentFile(b"%PDF-current"), save=True)
+                previous = EmailAttachment.objects.create(
+                    email=self.email,
+                    acknowledgement=reply,
+                    filename="previous.pdf",
+                    content_type="application/pdf",
+                    printable=True,
+                )
+                previous.file.save(
+                    "previous.pdf",
+                    ContentFile(b"%PDF-previous"),
+                    save=True,
+                )
+                received_previous = EmailAttachment.objects.create(
+                    email=earlier_message,
+                    filename="sender-previous.pdf",
+                    content_type="application/pdf",
+                    printable=True,
+                )
+                received_previous.file.save(
+                    "sender-previous.pdf",
+                    ContentFile(b"%PDF-received-previous"),
+                    save=True,
+                )
+
+                response = self.client.get(
+                    reverse("mails:detail", args=[self.email.pk])
+                )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Current message attachments")
+        self.assertContains(response, "Earlier conversation attachments")
+        self.assertContains(response, "current.pdf")
+        self.assertContains(response, "previous.pdf")
+        self.assertContains(response, "sender-previous.pdf")
+        self.assertContains(response, "Earlier received message")
+        self.assertContains(response, "never included in automatic printing")
+        self.assertEqual(
+            [attachment.pk for attachment in response.context["current_attachments"]],
+            [current.pk],
+        )
+        self.assertEqual(
+            [
+                attachment.pk
+                for historical_reply in response.context["historical_attachment_replies"]
+                for attachment in historical_reply["available_attachments"]
+            ],
+            [previous.pk, received_previous.pk],
+        )
 
     @patch("mails.views.send_outgoing_email")
     def test_forward_prefills_original_and_passes_saved_attachments(
