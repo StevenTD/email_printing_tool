@@ -40,6 +40,7 @@ from .outgoing import (
     build_outgoing_message,
     send_outgoing_email,
 )
+from .rendering import sanitize_email_display_html
 from rules.models import (
     AcknowledgementTemplate,
     ComposeEmailTemplate,
@@ -231,6 +232,21 @@ class MailStorageTests(TestCase):
                 self.assertTrue(attachment.printable)
                 self.assertFalse(attachment.file)
                 self.assertIn("exceeds", attachment.conversion_error)
+
+
+class EmailDisplayRenderingTests(TestCase):
+    def test_repairs_malformed_font_family_without_dropping_following_styles(self):
+        body_html = (
+            '<p><span style="font-family: &quot; font-size: 9pt; '
+            'color: rgb(12, 100, 192); line-height: 16px;">Signature</span></p>'
+        )
+
+        rendered = sanitize_email_display_html(body_html)
+
+        self.assertIn("font-size: 9pt;", rendered)
+        self.assertIn("color: rgb(12, 100, 192);", rendered)
+        self.assertIn("line-height: 16px;", rendered)
+        self.assertNotIn("font-family: &quot;", rendered)
 
 
 class MailFetcherTests(TestCase):

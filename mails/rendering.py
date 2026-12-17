@@ -117,6 +117,10 @@ EMAIL_DISPLAY_CSS_SANITIZER = CSSSanitizer(
         "word-spacing",
     }
 )
+BROKEN_FONT_FAMILY_PATTERN = re.compile(
+    r"(?i)font-family\s*:\s*(?:&quot;|&#0*34;|&#x0*22;)\s*"
+    r"(?=(?:font-size|color|line-height)\s*:)"
+)
 
 
 class _HTMLMarkupDetector(HTMLParser):
@@ -216,6 +220,7 @@ def sanitize_email_html(value):
 
 
 def sanitize_email_display_html(value):
+    value = BROKEN_FONT_FAMILY_PATTERN.sub("", value)
     return bleach.clean(
         value,
         tags=ALLOWED_EMAIL_DISPLAY_TAGS,
