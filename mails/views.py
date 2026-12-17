@@ -556,6 +556,7 @@ def email_detail(request, email_id):
             "email_body_srcdoc": build_email_display_document(
                 email.body_html,
                 email.body_text,
+                raw_email_file=email.raw_email_file,
             ),
             "has_sent_replies": any(
                 reply.status == Acknowledgement.Status.SENT

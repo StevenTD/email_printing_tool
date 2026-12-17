@@ -744,6 +744,43 @@ class MailInboxViewTests(TestCase):
         self.assertNotContains(response, "onclick")
         self.assertNotContains(response, "invalid.test")
 
+    def test_email_detail_renders_inline_cid_image_from_raw_message(self):
+        message = EmailMessage()
+        message["Message-ID"] = self.email.message_id
+        message["From"] = self.email.sender
+        message["Subject"] = self.email.subject
+        message.set_content(
+            '<html><body><p>Logo below</p>'
+            '<img src="cid:logo@example.test" alt="Office logo"></body></html>',
+            subtype="html",
+        )
+        message.add_related(
+            b"inline-image-bytes",
+            maintype="image",
+            subtype="png",
+            cid="<logo@example.test>",
+            filename="logo.png",
+            disposition="inline",
+        )
+        self.email.body_html = (
+            '<html><body><p>Logo below</p>'
+            '<img src="cid:logo@example.test" alt="Office logo"></body></html>'
+        )
+        self.email.raw_email_file.save(
+            "inline-image.eml",
+            ContentFile(message.as_bytes()),
+            save=True,
+        )
+
+        response = self.client.get(reverse("mails:detail", args=[self.email.pk]))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(
+            "src=\"data:image/png;base64,aW5saW5lLWltYWdlLWJ5dGVz\"",
+            response.context["email_body_srcdoc"],
+        )
+        self.assertNotIn("cid:logo@example.test", response.context["email_body_srcdoc"])
+
     def test_client_email_print_returns_pdf_without_queueing_job(self):
         with patch(
             "mails.views.render_email_to_pdf",

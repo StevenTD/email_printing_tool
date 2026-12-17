@@ -32,7 +32,11 @@ class ConversionError(Exception):
 
 
 def build_email_html(email, *, include_replies=False):
-    body = build_email_display_content(email.body_html, email.body_text)
+    body = build_email_display_content(
+        email.body_html,
+        email.body_text,
+        raw_email_file=email.raw_email_file,
+    )
 
     replies_html = ""
     if include_replies and email.pk:

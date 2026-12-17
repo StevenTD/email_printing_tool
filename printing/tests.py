@@ -1,4 +1,5 @@
 from contextlib import nullcontext
+from email.message import EmailMessage
 import tempfile
 from pathlib import Path
 from subprocess import CompletedProcess
@@ -290,6 +291,42 @@ class PrintPipelineTests(TestCase):
             body_text="Printable body",
             body_html="<p>Printable body</p>",
         )
+
+    def test_print_email_embeds_inline_cid_images_in_message_body(self):
+        email = self.create_email()
+        message = EmailMessage()
+        message["Message-ID"] = email.message_id
+        message.set_content(
+            '<html><body><p>Logo below</p>'
+            '<img src="cid:logo@example.test" alt="Office logo"></body></html>',
+            subtype="html",
+        )
+        message.add_related(
+            b"inline-image-bytes",
+            maintype="image",
+            subtype="png",
+            cid="<logo@example.test>",
+            filename="logo.png",
+            disposition="inline",
+        )
+        email.body_html = (
+            '<html><body><p>Logo below</p>'
+            '<img src="cid:logo@example.test" alt="Office logo"></body></html>'
+        )
+        with tempfile.TemporaryDirectory() as media_root:
+            with override_settings(MEDIA_ROOT=media_root):
+                email.raw_email_file.save(
+                    "inline-image.eml",
+                    ContentFile(message.as_bytes()),
+                    save=True,
+                )
+                html = build_email_html(email)
+
+        self.assertIn(
+            "src=\"data:image/png;base64,aW5saW5lLWltYWdlLWJ5dGVz\"",
+            html,
+        )
+        self.assertNotIn("cid:logo@example.test", html)
 
     def test_dry_run_writes_pdfs_and_never_calls_sumatra(self):
         email = self.create_email()
