@@ -909,6 +909,24 @@ class MailInboxViewTests(TestCase):
                     )
                     current_attachments.append(attachment)
 
+                html_attachments = []
+                for filename, content_type in (
+                    ("footer.html", "text/html"),
+                    ("signature.htm", "application/octet-stream"),
+                ):
+                    attachment = EmailAttachment.objects.create(
+                        email=self.email,
+                        filename=filename,
+                        content_type=content_type,
+                        printable=True,
+                    )
+                    attachment.file.save(
+                        filename,
+                        ContentFile(b"<html><body>Inline footer</body></html>"),
+                        save=True,
+                    )
+                    html_attachments.append(attachment)
+
                 historical_attachment = EmailAttachment.objects.create(
                     email=self.email,
                     acknowledgement=reply,
@@ -962,9 +980,12 @@ class MailInboxViewTests(TestCase):
             [call.args[0].pk for call in convert_attachment.call_args_list],
             [attachment.pk for attachment in current_attachments],
         )
-        self.assertNotIn(historical_attachment.pk, [
+        converted_ids = [
             call.args[0].pk for call in convert_attachment.call_args_list
-        ])
+        ]
+        self.assertNotIn(historical_attachment.pk, converted_ids)
+        for attachment in html_attachments:
+            self.assertNotIn(attachment.pk, converted_ids)
         self.assertFalse(PrintJob.objects.exists())
 
     def test_client_print_attachment_converts_and_returns_inline_pdf(self):

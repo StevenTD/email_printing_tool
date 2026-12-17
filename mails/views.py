@@ -70,6 +70,23 @@ PAGE_SIZE = 25
 MAX_EMAIL_CONTACT_SEARCH_LENGTH = 100
 ACKNOWLEDGEMENT_PREVIEW_SALT = "mails.acknowledgement-preview"
 EDATS_ACKNOWLEDGEMENT_PREVIEW_SALT = "mails.edats-acknowledgement-preview"
+HTML_ATTACHMENT_QUERY = (
+    Q(content_type__in=("text/html", "application/xhtml+xml"))
+    | Q(filename__iendswith=".html")
+    | Q(filename__iendswith=".htm")
+    | Q(filename__iendswith=".xhtml")
+)
+
+
+def _current_printable_attachments(email):
+    return (
+        email.attachments.filter(
+            acknowledgement__isnull=True,
+            printable=True,
+        )
+        .exclude(file="")
+        .exclude(HTML_ATTACHMENT_QUERY)
+    )
 
 
 def _filtered_emails(request):
@@ -624,10 +641,7 @@ def email_detail(request, email_id):
                 if attachment.acknowledgement_id is None
             ],
             "historical_attachment_replies": historical_attachment_replies,
-            "has_printable_attachments": email.attachments.filter(
-                acknowledgement__isnull=True,
-                printable=True,
-            ).exclude(file="").exists(),
+            "has_printable_attachments": _current_printable_attachments(email).exists(),
             "edats_tracking_url": (
                 build_public_tracking_url(
                     email.edats_tracking_number,
@@ -1276,10 +1290,7 @@ def _apply_email_action(request, email, action):
         return None
 
     if action == "print_attachments":
-        if not email.attachments.filter(
-            acknowledgement__isnull=True,
-            printable=True,
-        ).exclude(file="").exists():
+        if not _current_printable_attachments(email).exists():
             return "This email has no saved printable attachments."
         try:
             create_print_job(
@@ -1491,14 +1502,7 @@ def client_print_email(request, email_id):
 def client_print_email_with_attachments(request, email_id):
     require_mailprint_operator(request.user)
     email = get_object_or_404(ReceivedEmail, pk=email_id)
-    attachments = list(
-        email.attachments.filter(
-            acknowledgement__isnull=True,
-            printable=True,
-        )
-        .exclude(file="")
-        .order_by("pk")
-    )
+    attachments = list(_current_printable_attachments(email).order_by("pk"))
     if not attachments:
         messages.error(request, "This email has no saved printable attachments.")
         return redirect("mails:detail", email_id=email.pk)
