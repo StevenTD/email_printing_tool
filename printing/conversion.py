@@ -134,6 +134,7 @@ h1 {{ margin: 5px 0 8px; font-size: 18pt; line-height: 1.2; overflow-wrap: anywh
 h2 {{ color: #173b63; font-size: 10pt; margin: 0 0 6px; text-transform: uppercase; letter-spacing: .4px; }}
 .email-content img {{ max-width: 100%; height: auto; }}
 .email-content table {{ border-collapse: collapse; max-width: 100%; }}
+.email-content table[style*="width: 0px"] {{ width: auto !important; }}
 .email-content td, .email-content th {{ border: 1px solid #aeb8c2; padding: 3px; }}
 .email-content p {{ margin: 0 0 6px; }}
 .email-content > :first-child {{ margin-top: 0; }}

@@ -313,6 +313,7 @@ def build_email_display_document(body_html, body_text, *, raw_email_file=None):
 html {{ font-family: Arial, Helvetica, sans-serif; font-size: 14px; color: #202124; }}
 body {{ margin: 12px; overflow-wrap: anywhere; }}
 img, table {{ max-width: 100%; }}
+table[style*="width: 0px"] {{ width: auto !important; }}
 img {{ height: auto; }}
 pre {{ white-space: pre-wrap; overflow-wrap: anywhere; }}
 </style>

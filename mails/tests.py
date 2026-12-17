@@ -40,7 +40,10 @@ from .outgoing import (
     build_outgoing_message,
     send_outgoing_email,
 )
-from .rendering import sanitize_email_display_html
+from .rendering import (
+    build_email_display_document,
+    sanitize_email_display_html,
+)
 from rules.models import (
     AcknowledgementTemplate,
     ComposeEmailTemplate,
@@ -247,6 +250,16 @@ class EmailDisplayRenderingTests(TestCase):
         self.assertIn("color: rgb(12, 100, 192);", rendered)
         self.assertIn("line-height: 16px;", rendered)
         self.assertNotIn("font-family: &quot;", rendered)
+
+    def test_preview_expands_zero_width_signature_tables(self):
+        body_html = '<table style="width: 0px"><tr><td>Signature</td></tr></table>'
+
+        document = build_email_display_document(body_html, "")
+
+        self.assertIn(
+            'table[style*="width: 0px"] { width: auto !important; }',
+            document,
+        )
 
 
 class MailFetcherTests(TestCase):

@@ -648,6 +648,25 @@ class PrintPipelineTests(TestCase):
 
 
 class EmailHtmlConversionTests(TestCase):
+    def test_print_layout_expands_zero_width_signature_tables(self):
+        email = ReceivedEmail(
+            imap_uid=901,
+            body_html=(
+                '<table style="width: 0px"><tr>'
+                '<td style="width: 276px">Logo</td>'
+                '<td style="width: 233px">Signature</td>'
+                "</tr></table>"
+            ),
+        )
+
+        html = build_email_html(email)
+
+        self.assertIn(
+            '.email-content table[style*="width: 0px"] '
+            "{ width: auto !important; }",
+            html,
+        )
+
     def test_print_header_marks_forwarded_subject_prefixes(self):
         for index, subject in enumerate(
             (
