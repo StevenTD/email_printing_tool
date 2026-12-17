@@ -265,6 +265,9 @@ physical test page was printed during development.
 - Images are converted with Pillow. Office files (`doc`, `docx`, `xls`, `xlsx`,
   `odt`, `ods`, `rtf`) require LibreOffice; set `LIBREOFFICE_PATH` if `soffice`
   is not on `PATH`.
+- The email detail page can prepare a single client-side PDF with the email
+  first, followed by its saved printable attachments. The combined PDF opens in
+  the browser for the user to print; it does not create a server print job.
 
 The worker processes queued print jobs sequentially. To test without paper, set
 **Dry run enabled** on the application configuration in Django admin. A dry-run

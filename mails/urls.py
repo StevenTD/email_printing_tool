@@ -25,6 +25,11 @@ urlpatterns = [
         name="client_print_email",
     ),
     path(
+        "emails/<int:email_id>/client-print-with-attachments/",
+        views.client_print_email_with_attachments,
+        name="client_print_email_with_attachments",
+    ),
+    path(
         "emails/<int:email_id>/acknowledgement/",
         views.acknowledgement_compose,
         name="acknowledgement",

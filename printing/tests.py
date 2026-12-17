@@ -10,6 +10,7 @@ from django.core.files.base import ContentFile
 from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
+from pypdf import PdfReader, PdfWriter
 
 from core.models import AppConfiguration, AuditLog, UserProfile
 from mails.models import Acknowledgement, EmailAttachment, ReceivedEmail
@@ -17,6 +18,7 @@ from mails.models import Acknowledgement, EmailAttachment, ReceivedEmail
 from .conversion import (
     build_email_footer_html,
     build_email_html,
+    merge_pdf_files,
     render_email_to_pdf,
 )
 from .forms import PrinterProfileForm
@@ -97,6 +99,34 @@ class FakeWin32Print:
     @classmethod
     def SetJob(cls, handle, job_id, level, info, command):
         cls.cancelled = (handle, job_id, level, info, command)
+
+
+class PdfMergeTests(TestCase):
+    def test_merge_preserves_input_document_order(self):
+        with tempfile.TemporaryDirectory() as directory:
+            email_pdf = Path(directory) / "email.pdf"
+            attachment_pdf = Path(directory) / "attachment.pdf"
+            combined_pdf = Path(directory) / "combined.pdf"
+
+            email_writer = PdfWriter()
+            email_writer.add_blank_page(width=100, height=200)
+            email_writer.write(email_pdf)
+
+            attachment_writer = PdfWriter()
+            attachment_writer.add_blank_page(width=300, height=400)
+            attachment_writer.write(attachment_pdf)
+
+            merge_pdf_files([email_pdf, attachment_pdf], combined_pdf)
+            pages = PdfReader(combined_pdf).pages
+
+        self.assertEqual(len(pages), 2)
+        self.assertEqual(
+            [
+                (float(page.mediabox.width), float(page.mediabox.height))
+                for page in pages
+            ],
+            [(100.0, 200.0), (300.0, 400.0)],
+        )
 
 
 class PrinterApiTests(TestCase):

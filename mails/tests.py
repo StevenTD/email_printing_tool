@@ -3,6 +3,7 @@ import tempfile
 from datetime import date, datetime, timezone
 from email.message import EmailMessage
 from io import BytesIO
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 from unittest.mock import patch
 
@@ -855,6 +856,88 @@ class MailInboxViewTests(TestCase):
         self.email.refresh_from_db()
         self.assertEqual(self.email.status, ReceivedEmail.Status.NEW)
 
+    def test_client_combined_print_places_email_before_current_attachments(self):
+        reply = Acknowledgement.objects.create(
+            email=self.email,
+            recipient="sender@example.test",
+            body="Earlier reply",
+            status=Acknowledgement.Status.SENT,
+        )
+        with tempfile.TemporaryDirectory() as media_root:
+            with override_settings(MEDIA_ROOT=media_root):
+                current_attachments = []
+                for filename in ("first.pdf", "second.pdf"):
+                    attachment = EmailAttachment.objects.create(
+                        email=self.email,
+                        filename=filename,
+                        content_type="application/pdf",
+                        printable=True,
+                    )
+                    attachment.file.save(
+                        filename,
+                        ContentFile(b"%PDF-1.7 source"),
+                        save=True,
+                    )
+                    current_attachments.append(attachment)
+
+                historical_attachment = EmailAttachment.objects.create(
+                    email=self.email,
+                    acknowledgement=reply,
+                    filename="past.pdf",
+                    content_type="application/pdf",
+                    printable=True,
+                )
+                historical_attachment.file.save(
+                    "past.pdf",
+                    ContentFile(b"%PDF-1.7 past"),
+                    save=True,
+                )
+
+                merged_paths = []
+
+                def merge_pdf_paths(pdf_paths, output_path):
+                    merged_paths.extend(pdf_paths)
+                    Path(output_path).write_bytes(b"%PDF-1.7 combined")
+                    return Path(output_path)
+
+                with patch(
+                    "mails.views.render_email_to_pdf",
+                    return_value=b"%PDF-1.7 email",
+                ) as render_pdf, patch(
+                    "mails.views.convert_attachment_to_pdf",
+                    side_effect=lambda attachment, directory: (
+                        Path(directory) / f"{attachment.pk}.pdf"
+                    ),
+                ) as convert_attachment, patch(
+                    "mails.views.merge_pdf_files",
+                    side_effect=merge_pdf_paths,
+                ):
+                    response = self.client.get(
+                        reverse(
+                            "mails:client_print_email_with_attachments",
+                            args=[self.email.pk],
+                        ),
+                        {"include_replies": "1"},
+                    )
+                    payload = b"".join(response.streaming_content)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(payload, b"%PDF-1.7 combined")
+        self.assertEqual(merged_paths[0].name, "email.pdf")
+        render_pdf.assert_called_once_with(
+            self.email,
+            include_replies=True,
+            user=self.user,
+        )
+        self.assertEqual(
+            [call.args[0].pk for call in convert_attachment.call_args_list],
+            [attachment.pk for attachment in current_attachments],
+        )
+        self.assertNotIn(historical_attachment.pk, [
+            call.args[0].pk for call in convert_attachment.call_args_list
+        ])
+        self.assertFalse(PrintJob.objects.exists())
+
     def test_client_print_attachment_converts_and_returns_inline_pdf(self):
         with tempfile.TemporaryDirectory() as media_root:
             with override_settings(MEDIA_ROOT=media_root):
@@ -895,6 +978,7 @@ class MailInboxViewTests(TestCase):
         response = self.client.get(reverse("mails:detail", args=[self.email.pk]))
 
         self.assertContains(response, "Print email on this device")
+        self.assertContains(response, "Print email + attachments on this device")
         self.assertContains(response, "Print on this device")
         self.assertContains(
             response,

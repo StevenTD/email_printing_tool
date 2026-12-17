@@ -6,6 +6,8 @@ from pathlib import Path
 
 from decouple import config
 from django.utils import timezone
+from pypdf import PdfReader, PdfWriter
+from pypdf.errors import PdfReadError
 
 from core.models import AppConfiguration, get_user_department
 from mails.models import Acknowledgement
@@ -317,6 +319,22 @@ def convert_attachment_to_pdf(attachment, output_directory):
     if extension in OFFICE_EXTENSIONS:
         return _office_to_pdf(source, output_directory)
     raise ConversionError(f"Unsupported printable attachment type: {extension or 'unknown'}.")
+
+
+def merge_pdf_files(pdf_files, output_path):
+    writer = PdfWriter()
+    try:
+        for pdf_file in pdf_files:
+            reader = PdfReader(str(pdf_file))
+            if reader.is_encrypted:
+                raise ConversionError(
+                    f"PDF {Path(pdf_file).name!r} is password-protected and cannot be combined."
+                )
+            writer.append(reader)
+        writer.write(output_path)
+    except (PdfReadError, OSError, ValueError) as exc:
+        raise ConversionError(f"Could not combine the PDF files: {exc}") from exc
+    return Path(output_path)
 
 
 def _image_to_pdf(source, output_directory):
