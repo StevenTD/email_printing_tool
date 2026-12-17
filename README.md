@@ -268,8 +268,8 @@ physical test page was printed during development.
 - The email detail page can prepare a single client-side PDF with the email
   first, followed by its saved printable attachments. The combined PDF opens in
   the browser for the user to print; it does not create a server print job.
-  HTML attachments are omitted from that combined PDF to avoid duplicating
-  signatures already rendered in the message body.
+  Inline image parts and HTML attachments are omitted from that combined PDF to
+  avoid duplicating signatures already rendered in the message body.
 
 The worker processes queued print jobs sequentially. To test without paper, set
 **Dry run enabled** on the application configuration in Django admin. A dry-run

@@ -48,6 +48,7 @@ from .edats import (
     search_edats_documents,
     subjects_match,
 )
+from .fetcher import inline_attachment_indexes as get_inline_attachment_indexes
 from .footers import EmailFooterError, render_email_footer_html
 from .compose_templates import render_compose_template
 from .forms import (
@@ -70,23 +71,40 @@ PAGE_SIZE = 25
 MAX_EMAIL_CONTACT_SEARCH_LENGTH = 100
 ACKNOWLEDGEMENT_PREVIEW_SALT = "mails.acknowledgement-preview"
 EDATS_ACKNOWLEDGEMENT_PREVIEW_SALT = "mails.edats-acknowledgement-preview"
-HTML_ATTACHMENT_QUERY = (
-    Q(content_type__in=("text/html", "application/xhtml+xml"))
-    | Q(filename__iendswith=".html")
-    | Q(filename__iendswith=".htm")
-    | Q(filename__iendswith=".xhtml")
-)
+HTML_ATTACHMENT_TYPES = {"text/html", "application/xhtml+xml"}
+HTML_ATTACHMENT_SUFFIXES = {".html", ".htm", ".xhtml"}
 
 
-def _current_printable_attachments(email):
+def _email_inline_attachment_indexes(email):
+    if not email.raw_email_file:
+        return set()
+    with email.raw_email_file.open("rb") as source:
+        return get_inline_attachment_indexes(source.read())
+
+
+def _is_html_attachment(attachment):
+    content_type = attachment.content_type.split(";", 1)[0].strip().casefold()
     return (
+        content_type in HTML_ATTACHMENT_TYPES
+        or Path(attachment.filename).suffix.casefold() in HTML_ATTACHMENT_SUFFIXES
+    )
+
+
+def _current_printable_attachments(email, inline_indexes=None):
+    inline_indexes = inline_indexes or set()
+    current_attachments = list(
         email.attachments.filter(
             acknowledgement__isnull=True,
-            printable=True,
-        )
-        .exclude(file="")
-        .exclude(HTML_ATTACHMENT_QUERY)
+        ).order_by("pk")
     )
+    return [
+        attachment
+        for index, attachment in enumerate(current_attachments)
+        if index not in inline_indexes
+        and attachment.printable
+        and attachment.file
+        and not _is_html_attachment(attachment)
+    ]
 
 
 def _filtered_emails(request):
@@ -620,6 +638,17 @@ def email_detail(request, email_id):
         if entry["sent_at"]
         else float("-inf")
     )
+    inline_attachment_indexes = _email_inline_attachment_indexes(email)
+    all_current_attachments = [
+        attachment
+        for attachment in email.attachments.all()
+        if attachment.acknowledgement_id is None
+    ]
+    current_attachments = [
+        attachment
+        for index, attachment in enumerate(all_current_attachments)
+        if index not in inline_attachment_indexes
+    ]
 
     return render(
         request,
@@ -635,13 +664,11 @@ def email_detail(request, email_id):
             "has_sent_replies": email.acknowledgements.filter(
                 status=Acknowledgement.Status.SENT,
             ).exists(),
-            "current_attachments": [
-                attachment
-                for attachment in email.attachments.all()
-                if attachment.acknowledgement_id is None
-            ],
+            "current_attachments": current_attachments,
             "historical_attachment_replies": historical_attachment_replies,
-            "has_printable_attachments": _current_printable_attachments(email).exists(),
+            "has_printable_attachments": bool(
+                _current_printable_attachments(email, inline_attachment_indexes)
+            ),
             "edats_tracking_url": (
                 build_public_tracking_url(
                     email.edats_tracking_number,
@@ -1290,7 +1317,7 @@ def _apply_email_action(request, email, action):
         return None
 
     if action == "print_attachments":
-        if not _current_printable_attachments(email).exists():
+        if not _current_printable_attachments(email):
             return "This email has no saved printable attachments."
         try:
             create_print_job(
@@ -1502,9 +1529,17 @@ def client_print_email(request, email_id):
 def client_print_email_with_attachments(request, email_id):
     require_mailprint_operator(request.user)
     email = get_object_or_404(ReceivedEmail, pk=email_id)
-    attachments = list(_current_printable_attachments(email).order_by("pk"))
+    try:
+        inline_indexes = _email_inline_attachment_indexes(email)
+    except (OSError, ValueError) as exc:
+        messages.error(request, f"Could not inspect inline email content: {exc}")
+        return redirect("mails:detail", email_id=email.pk)
+    attachments = _current_printable_attachments(email, inline_indexes)
     if not attachments:
-        messages.error(request, "This email has no saved printable attachments.")
+        messages.error(
+            request,
+            "This email has no standalone saved printable attachments.",
+        )
         return redirect("mails:detail", email_id=email.pk)
 
     pdf_file = tempfile.SpooledTemporaryFile(max_size=8 * 1024 * 1024, mode="w+b")

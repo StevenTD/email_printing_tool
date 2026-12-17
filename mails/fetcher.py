@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from email import message_from_bytes
 from email.policy import default
 from email.utils import getaddresses, parsedate_to_datetime
+from urllib.parse import unquote
 
 from django.core.files.base import ContentFile
 from django.core.files.storage import default_storage
@@ -65,6 +66,7 @@ IMAP_MONTH_NAMES = (
     "Dec",
 )
 MESSAGE_ID_PATTERN = re.compile(r"<[^<>\s]+>")
+CID_REFERENCE_PATTERN = re.compile(r"(?i)\bcid:([^\"'\s<>]+)")
 IMAP_UID_PATTERN = re.compile(rb"\bUID\s+(\d+)\b", re.IGNORECASE)
 SENT_HEADER_BATCH_SIZE = 50
 
@@ -120,7 +122,11 @@ def _message_recipients(message):
     ]
 
 
-def _extract_message_content(message):
+def _normalized_content_id(value):
+    return unquote(str(value or "").strip()).strip("<>").casefold()
+
+
+def _extract_message_content(message, *, include_attachment_payloads=True):
     body_text = []
     body_html = []
     attachments = []
@@ -133,21 +139,23 @@ def _extract_message_content(message):
         filename = part.get_filename()
         disposition = part.get_content_disposition()
         if filename or disposition == "attachment":
-            payload = part.get_payload(decode=True)
-            if payload is None:
-                raw_payload = part.get_payload()
-                if isinstance(raw_payload, str):
-                    charset = part.get_content_charset() or "utf-8"
-                    payload = raw_payload.encode(charset, errors="replace")
-                else:
-                    payload = b""
-            attachments.append(
-                {
-                    "filename": filename or "attachment",
-                    "content_type": part.get_content_type().lower(),
-                    "payload": payload,
-                }
-            )
+            item = {
+                "filename": filename or "attachment",
+                "content_type": part.get_content_type().lower(),
+                "content_id": part.get("Content-ID"),
+                "is_inline": disposition == "inline",
+            }
+            if include_attachment_payloads:
+                payload = part.get_payload(decode=True)
+                if payload is None:
+                    raw_payload = part.get_payload()
+                    if isinstance(raw_payload, str):
+                        charset = part.get_content_charset() or "utf-8"
+                        payload = raw_payload.encode(charset, errors="replace")
+                    else:
+                        payload = b""
+                item["payload"] = payload
+            attachments.append(item)
             continue
         if part.get_content_type() not in ("text/plain", "text/html"):
             continue
@@ -162,7 +170,29 @@ def _extract_message_content(message):
             body_html.append(content)
         else:
             body_text.append(content)
-    return "\n".join(body_text), "\n".join(body_html), attachments, warnings
+    body_html = "\n".join(body_html)
+    referenced_content_ids = {
+        _normalized_content_id(match.group(1))
+        for match in CID_REFERENCE_PATTERN.finditer(body_html)
+    }
+    for attachment in attachments:
+        content_id = _normalized_content_id(attachment["content_id"])
+        if content_id and content_id in referenced_content_ids:
+            attachment["is_inline"] = True
+    return "\n".join(body_text), body_html, attachments, warnings
+
+
+def inline_attachment_indexes(raw_message):
+    message = message_from_bytes(raw_message, policy=default)
+    _, _, attachments, _ = _extract_message_content(
+        message,
+        include_attachment_payloads=False,
+    )
+    return {
+        index
+        for index, attachment in enumerate(attachments)
+        if attachment["is_inline"]
+    }
 
 
 def store_message(raw_message, *, folder, uid, uidvalidity, max_attachment_bytes):

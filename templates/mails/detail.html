@@ -160,7 +160,7 @@
       {% if has_printable_attachments %}
         <form method="get" action="{% url 'mails:client_print_email_with_attachments' email.pk %}" class="email-action-form" target="_blank" rel="noopener">
           <button class="btn btn-outline-primary email-action-button" type="submit">Print email + attachments on this device</button>
-          <div class="small text-body-secondary">One PDF: email first, then printable attachments. HTML files are omitted to avoid duplicate signatures.</div>
+          <div class="small text-body-secondary">One PDF: email first, then printable attachments. Inline images and HTML files are omitted to avoid duplicate signatures.</div>
           {% if has_sent_replies %}
             <div class="form-check">
               <input class="form-check-input" type="checkbox" name="include_replies" value="1" id="client-bundle-include-replies">

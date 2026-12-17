@@ -988,6 +988,88 @@ class MailInboxViewTests(TestCase):
             self.assertNotIn(attachment.pk, converted_ids)
         self.assertFalse(PrintJob.objects.exists())
 
+    def test_client_combined_print_skips_inline_cid_images(self):
+        message = EmailMessage()
+        message["Message-ID"] = "<inline-footer@example.test>"
+        message["From"] = "Sender <sender@example.test>"
+        message["To"] = "operator@example.test"
+        message["Subject"] = "Inline footer image"
+        message.set_content(
+            '<html><body><p>Message</p>'
+            '<img src="cid:footer-logo@example.test"></body></html>',
+            subtype="html",
+        )
+        message.add_related(
+            b"inline-footer-image",
+            maintype="image",
+            subtype="png",
+            cid="<footer-logo@example.test>",
+            filename="footer-logo.png",
+            disposition="inline",
+        )
+        message.add_attachment(
+            b"%PDF-1.7 report",
+            maintype="application",
+            subtype="pdf",
+            filename="report.pdf",
+        )
+
+        with tempfile.TemporaryDirectory() as media_root:
+            with override_settings(MEDIA_ROOT=media_root):
+                email, created = store_message(
+                    message.as_bytes(),
+                    folder="INBOX",
+                    uid=502,
+                    uidvalidity=333,
+                    max_attachment_bytes=1024,
+                )
+                self.assertTrue(created)
+                inline_image = email.attachments.get(filename="footer-logo.png")
+                report = email.attachments.get(filename="report.pdf")
+
+                detail_response = self.client.get(
+                    reverse("mails:detail", args=[email.pk])
+                )
+                self.assertEqual(
+                    [
+                        attachment.pk
+                        for attachment in detail_response.context["current_attachments"]
+                    ],
+                    [report.pk],
+                )
+
+                def merge_pdf_paths(pdf_paths, output_path):
+                    Path(output_path).write_bytes(b"%PDF-1.7 combined")
+                    return Path(output_path)
+
+                with patch(
+                    "mails.views.render_email_to_pdf",
+                    return_value=b"%PDF-1.7 email",
+                ), patch(
+                    "mails.views.convert_attachment_to_pdf",
+                    side_effect=lambda attachment, directory: (
+                        Path(directory) / f"{attachment.pk}.pdf"
+                    ),
+                ) as convert_attachment, patch(
+                    "mails.views.merge_pdf_files",
+                    side_effect=merge_pdf_paths,
+                ):
+                    response = self.client.get(
+                        reverse(
+                            "mails:client_print_email_with_attachments",
+                            args=[email.pk],
+                        )
+                    )
+                    payload = b"".join(response.streaming_content)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(payload, b"%PDF-1.7 combined")
+        self.assertEqual(
+            [call.args[0].pk for call in convert_attachment.call_args_list],
+            [report.pk],
+        )
+        self.assertNotEqual(inline_image.pk, report.pk)
+
     def test_client_print_attachment_converts_and_returns_inline_pdf(self):
         with tempfile.TemporaryDirectory() as media_root:
             with override_settings(MEDIA_ROOT=media_root):
