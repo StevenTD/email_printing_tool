@@ -1164,6 +1164,7 @@ class MailInboxViewTests(TestCase):
             bcc_addresses=[("", "hidden@example.test")],
             subject="A message",
             body="Hello there.",
+            html_body=None,
             attachments=[],
             forwarded_attachments=[],
             in_reply_to="",
@@ -1230,7 +1231,7 @@ class MailInboxViewTests(TestCase):
                 "cc": "",
                 "bcc": "",
                 "subject": "Re: Quarterly report",
-                "body": "Thanks for the report.",
+                "body": "Thanks for the report.\n\nOn the original date, Sender wrote:\n> Original line\n> Another line",
                 "compose_template_autofill": "false",
             },
         )
@@ -1248,6 +1249,10 @@ class MailInboxViewTests(TestCase):
             send_email.call_args.kwargs["subject"],
             "Re: Quarterly report",
         )
+        reply_html = send_email.call_args.kwargs["html_body"]
+        self.assertIn('<blockquote type="cite"', reply_html)
+        self.assertIn("Original line\nAnother line", reply_html)
+        self.assertNotIn("&gt; Original line", reply_html)
 
     def test_email_detail_has_reply_and_forward_actions(self):
         response = self.client.get(reverse("mails:detail", args=[self.email.pk]))

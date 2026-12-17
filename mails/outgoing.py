@@ -29,6 +29,7 @@ def build_outgoing_message(
     bcc_addresses,
     subject,
     body,
+    html_body=None,
     attachments=(),
     forwarded_attachments=(),
     in_reply_to="",
@@ -68,7 +69,7 @@ def build_outgoing_message(
             reference_ids.pop(0)
         message["In-Reply-To"] = in_reply_to
         message["References"] = " ".join(reference_ids)
-    body, body_html = apply_email_footer(body, None, configuration, user)
+    body, body_html = apply_email_footer(body, html_body, configuration, user)
     message.set_content(body, charset="utf-8")
     if body_html is not None:
         message.add_alternative(body_html, subtype="html", charset="utf-8")
@@ -146,6 +147,7 @@ def send_outgoing_email(
     bcc_addresses,
     subject,
     body,
+    html_body=None,
     attachments=(),
     forwarded_attachments=(),
     in_reply_to="",
@@ -179,6 +181,7 @@ def send_outgoing_email(
             bcc_addresses=bcc_addresses,
             subject=subject,
             body=body,
+            html_body=html_body,
             attachments=attachments,
             forwarded_attachments=forwarded_attachments,
             in_reply_to=in_reply_to,

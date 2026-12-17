@@ -16,7 +16,12 @@
     </p>
   </div>
 
-  <form method="post" enctype="multipart/form-data" class="card shadow-sm">
+  <form
+    method="post"
+    enctype="multipart/form-data"
+    class="card shadow-sm"
+    data-compose-mode="{{ compose_mode|default:'new' }}"
+  >
     {% csrf_token %}
     <input
       id="compose-template-autofill"
@@ -121,6 +126,8 @@
       document.getElementById("forwarded-attachment-names").textContent
     );
     const templateAutofill = document.getElementById("compose-template-autofill");
+    const isReply = document.querySelector("form[data-compose-mode]").dataset.composeMode === "reply"
+      || document.querySelector("form[data-compose-mode]").dataset.composeMode === "reply_all";
     const bodyField = document.getElementById("{{ form.body.id_for_label|escapejs }}");
     const toField = document.getElementById("{{ form.to.id_for_label|escapejs }}");
     const subjectField = document.getElementById("{{ form.subject.id_for_label|escapejs }}");
@@ -255,7 +262,41 @@
       });
 
       const escapedBody = document.createElement("span");
-      escapedBody.textContent = interpolateBody(bodyField.value);
+      const interpolatedBody = interpolateBody(bodyField.value);
+      escapedBody.textContent = interpolatedBody;
+      let bodyHtml = `<pre>${escapedBody.innerHTML}</pre>`;
+      if (isReply) {
+        const segments = [];
+        let quoteState = null;
+        let segmentLines = [];
+        const flushSegment = () => {
+          if (!segmentLines.length) return;
+          const safeLines = segmentLines.map((line) => {
+            const safeLine = document.createElement("span");
+            safeLine.textContent = line;
+            return safeLine.innerHTML || "<br>";
+          }).join("<br>");
+          if (quoteState) {
+            segments.push(
+              `<blockquote type="cite" style="border-left:2px solid #cccccc;margin:0 0 0 0.8ex;padding-left:1ex;color:#5f6368"><div>${safeLines}</div></blockquote>`
+            );
+          } else {
+            segments.push(`<div>${safeLines}</div>`);
+          }
+        };
+        interpolatedBody.split("\n").forEach((line) => {
+          const quoteMatch = /^\s*>\s?(.*)$/.exec(line);
+          const isQuotedLine = Boolean(quoteMatch);
+          if (quoteState !== null && quoteState !== isQuotedLine) {
+            flushSegment();
+            segmentLines = [];
+          }
+          quoteState = isQuotedLine;
+          segmentLines.push(isQuotedLine ? quoteMatch[1] : line);
+        });
+        flushSegment();
+        bodyHtml = segments.join("");
+      }
       const footerSection = footerHtml
         ? `<div><br></div><div class="mailprint-email-footer">${footerHtml}</div>`
         : "";
@@ -272,7 +313,7 @@
             </style>
           </head>
           <body>
-            <pre>${escapedBody.innerHTML}</pre>
+            ${bodyHtml}
             ${footerSection}
           </body>
         </html>`;

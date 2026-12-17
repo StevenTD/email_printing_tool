@@ -1,4 +1,5 @@
 import hashlib
+import html
 import re
 import shutil
 import tempfile
@@ -262,6 +263,42 @@ def _quoted_reply(email):
     )
 
 
+def _reply_body_html(body):
+    segments = []
+    current_type = None
+    current_lines = []
+
+    def flush_segment():
+        if not current_lines:
+            return
+        content = html.escape("\n".join(current_lines))
+        if current_type == "quote":
+            segments.append(
+                '<blockquote type="cite" '
+                'style="border-left:2px solid #cccccc;margin:0 0 0 0.8ex;'
+                'padding-left:1ex;color:#5f6368">'
+                f'<div style="white-space:pre-wrap">{content}</div>'
+                "</blockquote>"
+            )
+        else:
+            segments.append(
+                f'<div style="white-space:pre-wrap">{content}</div>'
+            )
+
+    for line in body.splitlines():
+        quoted = line.lstrip().startswith(">")
+        segment_type = "quote" if quoted else "text"
+        if current_type is not None and current_type != segment_type:
+            flush_segment()
+            current_lines.clear()
+        current_type = segment_type
+        current_lines.append(
+            re.sub(r"^\s*>\s?", "", line, count=1) if quoted else line
+        )
+    flush_segment()
+    return "".join(segments)
+
+
 def _forwarded_message(email):
     lines = [
         "---------- Forwarded message ---------",
@@ -419,6 +456,7 @@ def _compose_email(request, *, email=None, mode="new"):
                 bcc_addresses=form.cleaned_data["bcc"],
                 subject=form.cleaned_data["subject"],
                 body=body,
+                html_body=_reply_body_html(body) if is_reply else None,
                 attachments=form.cleaned_data["attachments"],
                 forwarded_attachments=forwarded_attachments,
                 in_reply_to=reply_headers.get("in_reply_to", ""),
@@ -464,6 +502,7 @@ def _compose_email(request, *, email=None, mode="new"):
             "footer_preview_error": footer_preview_error,
             "compose_template_body": compose_template_body,
             "compose_template_variables": compose_template_variables,
+            "compose_mode": mode,
             "compose_title": compose_title,
             "send_button_label": send_button_label,
             "source_email": email,
